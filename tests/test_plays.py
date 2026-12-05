@@ -129,6 +129,34 @@ class TestSyncPlays:
         client.current_user_recently_played.return_value = {"items": []}
         assert plays.sync_plays(client) == 0
 
+    def test_poll_timestamp_floored_to_seconds_for_import_dedup(self, db, tmp_path):
+        """A polled play with ms precision must dedupe against the same listen imported
+        at second precision (Extended Streaming History has no sub-second timestamps)."""
+        export = tmp_path / "export.json"
+        export.write_text(
+            json.dumps(
+                [
+                    {
+                        "ts": "2026-03-10T10:00:00Z",
+                        "spotify_track_uri": "spotify:track:t1",
+                        "master_metadata_track_name": "S",
+                        "master_metadata_album_artist_name": "A",
+                        "ms_played": 180000,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        plays.import_history(export)
+        client = MagicMock()
+        client.current_user_recently_played.return_value = {
+            "items": [_recently_played_item("t1", "2026-03-10T10:00:00.500Z")]
+        }
+        inserted = plays.sync_plays(client)
+        assert inserted == 0  # same listen, different API precision -> deduped by PK
+        rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT played_at_ms FROM plays")
+        assert rows == [(_ms("2026-03-10T10:00:00Z"),)]
+
 
 @pytest.mark.unit
 class TestRecentPlays:
@@ -228,6 +256,31 @@ class TestImportHistory:
         assert plays.import_history(tmp_path) == 2
         count = sqlite.query_db_select(sqlite.DATABASE, "SELECT COUNT(*) FROM plays")[0][0]
         assert count == 2
+
+    def test_zero_duration_entries_are_skipped(self, db, tmp_path):
+        export = tmp_path / "export.json"
+        self._write_export(
+            export,
+            [
+                {
+                    "ts": "2026-01-05T20:00:00Z",
+                    "spotify_track_uri": "spotify:track:skipped",
+                    "master_metadata_track_name": "Skipped",
+                    "master_metadata_album_artist_name": "A",
+                    "ms_played": 0,  # track was skipped, not listened to
+                },
+                {
+                    "ts": "2026-01-05T21:00:00Z",
+                    "spotify_track_uri": "spotify:track:t1",
+                    "master_metadata_track_name": "S",
+                    "master_metadata_album_artist_name": "A",
+                    "ms_played": 200000,
+                },
+            ],
+        )
+        assert plays.import_history(export) == 1
+        rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT track_id FROM plays")
+        assert rows == [("t1",)]
 
     def test_missing_path_raises(self, db, tmp_path):
         with pytest.raises(FileNotFoundError):

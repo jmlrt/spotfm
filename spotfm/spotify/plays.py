@@ -98,7 +98,11 @@ def sync_plays(client):
         track = item["track"]
         name = utils.sanitize_string(track.get("name") or "")
         artists = ", ".join(utils.sanitize_string(a.get("name") or "") for a in track.get("artists", []))
-        rows.append((track_id, played_at, _iso_to_ms(played_at), name, artists))
+        # Floor to whole seconds: Extended Streaming History imports are second-precision,
+        # so flooring polled timestamps too lets the (track_id, played_at_ms) PK dedupe
+        # the same listen when an import overlaps polled history.
+        played_at_ms = (_iso_to_ms(played_at) // 1000) * 1000
+        rows.append((track_id, played_at, played_at_ms, name, artists))
 
     inserted = _insert_plays(rows)
     logging.info(
@@ -173,8 +177,9 @@ def import_history(path):
 
     Accepts a single JSON file or a directory of JSON files. Only the extended
     format is supported: entries need `spotify_track_uri` and `ts` fields
-    (podcasts and legacy-format entries without a track URI are skipped).
-    Rows are deduped against existing plays by primary key.
+    (podcasts, legacy-format entries without a track URI, and zero-duration
+    `ms_played` entries are skipped). Rows are deduped against existing plays
+    by primary key.
 
     Returns the number of play rows read (before dedup).
     """
@@ -200,6 +205,11 @@ def import_history(path):
             if not uri or not ts:
                 skipped += 1
                 continue
+            # Zero-duration entries (skipped tracks) must not count as plays
+            ms_played = entry.get("ms_played")
+            if ms_played is not None and ms_played <= 0:
+                skipped += 1
+                continue
             rows.append(
                 (
                     utils.parse_url(uri),
@@ -212,7 +222,7 @@ def import_history(path):
         inserted = _insert_plays(rows)
         total += len(rows)
         logging.info(
-            "Command: import_history | %s: read %d plays (%d new, %d skipped without track URI)",
+            "Command: import_history | %s: read %d plays (%d new, %d skipped: no track URI or zero duration)",
             file.name,
             len(rows),
             inserted,

@@ -34,6 +34,11 @@ def create_app(config_file=None):
     if not api_key:
         raise RuntimeError("[web] api_key is missing or empty in spotfm.toml")
 
+    poll_interval = config.get("plays", {}).get("poll_interval_seconds", plays_module.POLL_INTERVAL_SECONDS)
+    if poll_interval <= 0:
+        # A zero/negative interval would make the poll loop fire back-to-back requests at Spotify
+        raise ValueError(f"[plays] poll_interval_seconds must be a positive number of seconds, got {poll_interval!r}")
+
     async def _plays_poll_loop(app: FastAPI, interval: int):
         """Recurring play-history poll: keeps the plays table fresh while the app runs.
 
@@ -54,7 +59,6 @@ def create_app(config_file=None):
             client_id=spotify_cfg["client_id"],
             client_secret=spotify_cfg["client_secret"],
         )
-        poll_interval = config.get("plays", {}).get("poll_interval_seconds", plays_module.POLL_INTERVAL_SECONDS)
         app.state.plays_poll_task = asyncio.create_task(_plays_poll_loop(app, poll_interval))
         yield
         app.state.plays_poll_task.cancel()

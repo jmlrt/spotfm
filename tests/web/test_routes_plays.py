@@ -64,6 +64,25 @@ def test_plays_query_respects_period(authed_client):
 
 
 @pytest.mark.unit
+def test_newest_play_displayed_by_timestamp_not_text_sort(authed_client):
+    """Mixed-precision timestamps: an imported second-precision "...00Z" must not be
+    displayed as newer than a polled ms-precision "...00.500Z" play."""
+    from spotfm.spotify.plays import _iso_to_ms
+
+    sqlite.execute_many(
+        sqlite.DATABASE,
+        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists) VALUES (?, ?, ?, ?, ?)",
+        [
+            ("t1", "2026-03-10T10:00:00Z", _iso_to_ms("2026-03-10T10:00:00Z"), "Imported", "A"),
+            ("t2", "2026-03-10T10:00:00.500Z", _iso_to_ms("2026-03-10T10:00:00.500Z"), "Polled", "B"),
+        ],
+    )
+    resp = authed_client.get("/plays")
+    assert resp.status_code == 200
+    assert "newest: 2026-03-10T10:00:00.500Z" in resp.text
+
+
+@pytest.mark.unit
 def test_sync_plays_job_spawns_and_stores(authed_client, app, monkeypatch):
     from unittest.mock import MagicMock
 

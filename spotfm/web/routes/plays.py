@@ -22,7 +22,12 @@ def _form_int(value):
 
 
 def _plays_context(request: Request, config: dict, **extra):
-    row = sqlite.select_db(sqlite.DATABASE, "SELECT COUNT(*), MAX(played_at) FROM plays").fetchone()
+    # Newest play by played_at_ms, not MAX(played_at): text sort breaks when import
+    # (second-precision "...00Z") and polled (ms-precision "...00.500Z") timestamps mix
+    row = sqlite.select_db(
+        sqlite.DATABASE,
+        "SELECT COUNT(*), (SELECT played_at FROM plays ORDER BY played_at_ms DESC LIMIT 1) FROM plays",
+    ).fetchone()
     total_plays, newest_play = row if row else (0, None)
     context = {
         "state": _FORM_CONTEXT,
