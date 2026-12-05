@@ -1,0 +1,222 @@
+"""Listening history sourced from Spotify's recently-played endpoint.
+
+WHY SPOTIFY INSTEAD OF LAST.FM:
+==============================
+GET /me/player/recently-played is free (no subscription), account-level (covers
+web/desktop/mobile/CarPlay/Connect devices), and returns up to 50 plays per call
+WITH timestamps — so "played N times in the last X days" is a local SQLite
+GROUP BY, no per-track API calls needed.
+
+CONSTRAINT:
+===========
+The endpoint only exposes the ~50 most recent plays, so history must be polled
+regularly (hourly web job / sync-plays command) and accumulated in the `plays`
+table. Polls are incremental: the `after` cursor is the newest stored
+played_at_ms, and the (track_id, played_at_ms) primary key dedupes overlaps.
+Plays made while the poller is down are lost — accepted trade-off.
+
+ONE-TIME SEED:
+==============
+import_history() loads a Spotify Extended Streaming History export (JSON files
+with spotify_track_uri + ts fields) so the play window is populated immediately
+instead of waiting `period` days of polls.
+"""
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from spotfm import sqlite, utils
+
+PLAYS_PAGE_SIZE = 50  # GET /me/player/recently-played documented max per call
+DEFAULT_PERIOD_DAYS = 90
+DEFAULT_PLAYS_MINIMUM = 2
+DEFAULT_PERIOD_MINIMUM = 2
+POLL_INTERVAL_SECONDS = 3600  # Hourly recurring poll in the web app
+
+
+def _iso_to_ms(played_at):
+    """Convert a Spotify ISO 8601 timestamp ("2024-01-01T12:00:00.000Z") to ms since epoch."""
+    return int(datetime.fromisoformat(played_at.replace("Z", "+00:00")).timestamp() * 1000)
+
+
+def _extract_played_track_id(item):
+    """Extract the track ID from a recently-played item.
+
+    Mirrors the Liked Songs logic: relinked tracks are stored under their
+    original (linked_from) ID to stay consistent with the tracks table.
+    Returns None for episodes and unavailable tracks (track null).
+    """
+    track = item.get("track")
+    if not track or track.get("type") != "track" or not track.get("id"):
+        return None
+    linked_from = track.get("linked_from")
+    if linked_from and linked_from.get("id"):
+        return linked_from["id"]
+    return track["id"]
+
+
+def _insert_plays(rows):
+    """Insert (track_id, played_at, played_at_ms, name, artists) rows, deduped by PK.
+
+    Returns the number of rows actually inserted (INSERT OR IGNORE skips overlaps).
+    """
+    if not rows:
+        return 0
+    con = sqlite.get_db_connection(sqlite.DATABASE)
+    before = con.total_changes
+    cur = con.cursor()
+    cur.executemany(
+        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    con.commit()
+    return con.total_changes - before
+
+
+def sync_plays(client):
+    """Poll recently-played tracks since the newest stored play and store them.
+
+    One API call in the common case (the `after` cursor makes it incremental).
+    Returns the number of newly stored plays.
+    """
+    row = sqlite.select_db(sqlite.DATABASE, "SELECT MAX(played_at_ms) FROM plays").fetchone()
+    after = row[0] if row and row[0] is not None else None
+    kwargs = {"limit": PLAYS_PAGE_SIZE}
+    if after is not None:
+        kwargs["after"] = after
+    response = client.current_user_recently_played(**kwargs)
+    items = response.get("items", []) if response else []
+
+    rows = []
+    for item in items:
+        track_id = _extract_played_track_id(item)
+        played_at = item.get("played_at")
+        if track_id is None or not played_at:
+            continue
+        track = item["track"]
+        name = utils.sanitize_string(track.get("name") or "")
+        artists = ", ".join(utils.sanitize_string(a.get("name") or "") for a in track.get("artists", []))
+        rows.append((track_id, played_at, _iso_to_ms(played_at), name, artists))
+
+    inserted = _insert_plays(rows)
+    logging.info(
+        "Command: sync_plays | Fetched %d plays (after cursor %s), stored %d new",
+        len(items),
+        after,
+        inserted,
+    )
+    return inserted
+
+
+def resolve_filters(config=None, period=None, plays_minimum=None, period_minimum=None):
+    """Resolve recent-plays filters: explicit argument wins, then [plays] config, then defaults.
+
+    Shared by the CLI and the web UI so the fallback chain lives in one place.
+    """
+    plays_cfg = (config or {}).get("plays", {})
+    return {
+        "period": period if period is not None else plays_cfg.get("period", DEFAULT_PERIOD_DAYS),
+        "plays_minimum": (
+            plays_minimum if plays_minimum is not None else plays_cfg.get("plays_minimum", DEFAULT_PLAYS_MINIMUM)
+        ),
+        "period_minimum": (
+            period_minimum if period_minimum is not None else plays_cfg.get("period_minimum", DEFAULT_PERIOD_MINIMUM)
+        ),
+    }
+
+
+def recent_plays(
+    period=DEFAULT_PERIOD_DAYS, plays_minimum=DEFAULT_PLAYS_MINIMUM, period_minimum=DEFAULT_PERIOD_MINIMUM
+):
+    """Tracks played often enough to be worth reviewing, from the local plays table.
+
+    Args:
+        period: Window in days for the period count
+        plays_minimum: Minimum total plays (all stored history) to include
+        period_minimum: Minimum plays within the period window (None = no filter)
+
+    Returns:
+        List of dicts: artist, title, period_plays, total_plays, url — ordered by
+        period_plays descending. Pure local query, no API calls.
+    """
+    cutoff_ms = int((datetime.now(UTC) - timedelta(days=period)).timestamp() * 1000)
+    query = """
+        SELECT track_id, name, artists,
+               COUNT(*) AS total_plays,
+               SUM(CASE WHEN played_at_ms >= ? THEN 1 ELSE 0 END) AS period_plays
+        FROM plays
+        GROUP BY track_id
+        HAVING total_plays >= ?
+    """
+    params = [cutoff_ms, plays_minimum]
+    if period_minimum is not None:
+        query += " AND period_plays >= ?"
+        params.append(period_minimum)
+    query += " ORDER BY period_plays DESC, total_plays DESC, artists, name"
+    rows = sqlite.query_db_select(sqlite.DATABASE, query, tuple(params))
+    return [
+        {
+            "artist": artists,
+            "title": name,
+            "period_plays": period_plays,
+            "total_plays": total_plays,
+            "url": f"https://open.spotify.com/track/{track_id}",
+        }
+        for track_id, name, artists, total_plays, period_plays in rows
+    ]
+
+
+def import_history(path):
+    """One-time import of a Spotify Extended Streaming History export.
+
+    Accepts a single JSON file or a directory of JSON files. Only the extended
+    format is supported: entries need `spotify_track_uri` and `ts` fields
+    (podcasts and legacy-format entries without a track URI are skipped).
+    Rows are deduped against existing plays by primary key.
+
+    Returns the number of play rows read (before dedup).
+    """
+    p = Path(path).expanduser()
+    if p.is_dir():
+        files = sorted(p.glob("*.json"))
+    elif p.is_file():
+        files = [p]
+    else:
+        raise FileNotFoundError(f"History export not found: {p}")
+    if not files:
+        raise FileNotFoundError(f"No JSON files found in: {p}")
+
+    total = 0
+    for file in files:
+        with open(file, encoding="utf-8") as f:
+            entries = json.load(f)
+        rows = []
+        skipped = 0
+        for entry in entries:
+            uri = entry.get("spotify_track_uri")
+            ts = entry.get("ts")
+            if not uri or not ts:
+                skipped += 1
+                continue
+            rows.append(
+                (
+                    utils.parse_url(uri),
+                    ts,
+                    _iso_to_ms(ts),
+                    utils.sanitize_string(entry.get("master_metadata_track_name") or ""),
+                    utils.sanitize_string(entry.get("master_metadata_album_artist_name") or ""),
+                )
+            )
+        inserted = _insert_plays(rows)
+        total += len(rows)
+        logging.info(
+            "Command: import_history | %s: read %d plays (%d new, %d skipped without track URI)",
+            file.name,
+            len(rows),
+            inserted,
+            skipped,
+        )
+    logging.info("Command: import_history | Imported %d plays from %d file(s)", total, len(files))
+    return total

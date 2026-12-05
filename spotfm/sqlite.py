@@ -90,6 +90,7 @@ def migrate_database_schema(database=None):
             cursor.execute("SELECT snapshot_id FROM playlists LIMIT 1")
             cursor.execute("SELECT liked FROM tracks LIMIT 1")
             cursor.execute("SELECT newest_added_at FROM liked_sync_state LIMIT 1")
+            cursor.execute("SELECT played_at_ms FROM plays LIMIT 1")
             logging.info("Database schema is up-to-date")
             conn.close()
             _migrated_databases.add(database_str)
@@ -150,6 +151,22 @@ def migrate_database_schema(database=None):
             """
         )
         logging.info("Created liked_sync_state table")
+
+        # Listening history polled from GET /me/player/recently-played (see spotfm.spotify.plays)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS plays (
+                track_id TEXT NOT NULL,
+                played_at TEXT NOT NULL,
+                played_at_ms INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                artists TEXT NOT NULL,
+                PRIMARY KEY (track_id, played_at_ms)
+            )
+            """
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_plays_played_at ON plays(played_at_ms)")
+        logging.info("Created plays table")
 
         # Backfill data for existing tracks
         logging.info("Backfilling lifecycle data for existing tracks...")

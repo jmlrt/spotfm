@@ -33,6 +33,10 @@ def _run_spotify_command(monkeypatch, command, config, **arg_overrides):
         "genre": None,
         "threshold": 95,
         "log_counts": False,
+        "period": None,
+        "plays_minimum": None,
+        "period_minimum": None,
+        "interactive": False,
     }
     arg_values.update(arg_overrides)
     cli.spotify_cli(SimpleNamespace(**arg_values), config)
@@ -208,3 +212,76 @@ def test_update_liked_runs_standalone_sync(monkeypatch, cli_config):
     assert synced["client"] is client.client
     client.update_playlists.assert_not_called()
     assert logged.get("called") is True  # mirrors the web update-liked job
+
+
+@pytest.mark.unit
+def test_sync_plays_calls_poller_and_prints_count(capsys, monkeypatch, cli_config):
+    """sync-plays must poll recently-played via the Spotify client and print stored count."""
+    from spotfm.spotify import plays as spotify_plays
+
+    calls = {}
+    monkeypatch.setattr(spotify_plays, "sync_plays", lambda client: (calls.setdefault("client", client), 7)[1])
+
+    _run_spotify_command(monkeypatch, "sync-plays", cli_config)
+
+    client = spotify_client_module.Client.return_value
+    assert calls["client"] is client.client
+    assert "Stored 7 new plays." in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_recent_plays_prints_formatted_rows(capsys, monkeypatch, cli_config):
+    """recent-plays must print 'artist - title - period_plays - total_plays - url' rows."""
+    from spotfm.spotify import plays as spotify_plays
+
+    monkeypatch.setattr(
+        spotify_plays,
+        "recent_plays",
+        lambda **kwargs: [
+            {
+                "artist": "A",
+                "title": "T",
+                "period_plays": 3,
+                "total_plays": 5,
+                "url": "https://open.spotify.com/track/x",
+            }
+        ],
+    )
+    _run_spotify_command(monkeypatch, "recent-plays", cli_config)
+    out = capsys.readouterr().out
+    assert "A - T - 3 - 5 - https://open.spotify.com/track/x" in out
+
+
+@pytest.mark.unit
+def test_recent_plays_uses_config_defaults(monkeypatch, cli_config):
+    """recent-plays falls back to [plays] config values when flags are not passed."""
+    from spotfm.spotify import plays as spotify_plays
+
+    seen = {}
+    monkeypatch.setattr(spotify_plays, "recent_plays", lambda **kwargs: seen.update(kwargs) or [])
+    config = {**cli_config, "plays": {"period": 30, "plays_minimum": 4, "period_minimum": 3}}
+
+    _run_spotify_command(monkeypatch, "recent-plays", config)
+
+    assert seen == {"period": 30, "plays_minimum": 4, "period_minimum": 3}
+
+
+@pytest.mark.unit
+def test_import_history_requires_file(capsys, monkeypatch, cli_config):
+    _run_spotify_command(monkeypatch, "import-history", cli_config)
+    assert "requires -f/--file" in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_import_history_calls_importer(capsys, monkeypatch, cli_config, tmp_path):
+    from spotfm.spotify import plays as spotify_plays
+
+    export = tmp_path / "export.json"
+    export.write_text("[]")
+    seen = {}
+    monkeypatch.setattr(spotify_plays, "import_history", lambda path: (seen.setdefault("path", path), 12)[1])
+
+    _run_spotify_command(monkeypatch, "import-history", cli_config, file=str(export))
+
+    assert seen["path"] == str(export)
+    assert "Read 12 plays" in capsys.readouterr().out

@@ -90,3 +90,20 @@ CREATE TABLE IF NOT EXISTS liked_sync_state(
   spotify_total INTEGER,   -- Last Spotify saved-tracks total observed by update_liked_tracks
   newest_added_at TEXT     -- added_at of the top item at the last sync
 );
+
+-- DROP TABLE plays;
+-- Listening history, polled from GET /me/player/recently-played (sync-plays)
+-- or imported once from a Spotify Extended Streaming History export (import-history).
+-- played_at: ISO 8601 UTC timestamp as returned by Spotify (sortable as text)
+-- played_at_ms: same instant in ms since epoch, used as the `after` cursor for incremental polls
+-- name/artists are denormalized from the API payload so play counting never needs API calls
+CREATE TABLE IF NOT EXISTS plays(
+  track_id TEXT NOT NULL,
+  played_at TEXT NOT NULL,
+  played_at_ms INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  artists TEXT NOT NULL,
+  PRIMARY KEY (track_id, played_at_ms)
+);
+
+CREATE INDEX IF NOT EXISTS idx_plays_played_at ON plays(played_at_ms);

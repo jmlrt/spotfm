@@ -1,11 +1,11 @@
 # spotfm
 
-A Python library and CLI tool for interacting with Spotify and Last.FM APIs. Focuses on playlist management, track discovery, and music library analytics. Data syncs to a local SQLite database for offline querying and analysis.
+A Python library and CLI tool for interacting with the Spotify API. Focuses on playlist management, track discovery, and music library analytics. Data syncs to a local SQLite database for offline querying and analysis.
 
 ## Features
 
 - **Spotify Integration**: Manage playlists, discover tracks, analyze library
-- **Last.FM Integration**: Fetch scrobbling history and analyze listening patterns
+- **Listening History**: Poll Spotify recently-played hourly and find tracks you replayed
 - **Local Database**: SQLite backend for offline querying and analytics
 - **Duplicate Detection**: Find duplicate tracks by ID and fuzzy-match similar tracks
 - **Smart Caching**: Three-tier caching (pickle → SQLite → API) for performance
@@ -47,11 +47,11 @@ excluded_playlists = ["Playlist Name 1", "Playlist Name 2"]
 sources_playlists = ["Source Playlist 1", "Source Playlist 2"]
 discover_playlist = "Discover Weekly"
 
-[lastfm]
-api_key = "your_lastfm_api_key"
-api_secret = "your_lastfm_api_secret"
-username = "your_username"
-password_hash = "your_password_hash"
+[plays]  # optional; listening-history defaults
+# period = 90
+# plays_minimum = 2
+# period_minimum = 2
+# poll_interval_seconds = 3600
 ```
 
 **OAuth tokens** are automatically cached in `~/.spotfm/spotify-token-cache`.
@@ -110,31 +110,32 @@ The `find-duplicate-ids` and `find-duplicate-names` commands output clean CSV to
 
 **Field quoting**: Fields are automatically quoted when they contain commas, quotes, or newlines. The csv.writer ensures proper escaping for safe parsing.
 
-### Last.FM Commands
+### Listening History Commands
+
+Listening history comes from Spotify's recently-played endpoint (free, no Last.FM needed).
+The webapp polls it hourly while running; you can also poll manually:
 
 ```bash
-# Fetch recent scrobbles (auto-tracks state: first run initializes, subsequent runs fetch new only)
-spfm lastfm recent-scrobbles
+# Poll new plays into the local database
+spfm spotify sync-plays
 
-# Filter by minimum scrobbles in period window
-spfm lastfm recent-scrobbles --period-minimum 2
+# List tracks played at least twice in the last 90 days (local query, no API calls)
+spfm spotify recent-plays
 
-# Open results in editor with automatic deduplication
-spfm lastfm recent-scrobbles -i
+# Custom window/thresholds, or open results in your editor
+spfm spotify recent-plays --period 30 -s 3 --period-minimum 2
+spfm spotify recent-plays -i
 
-# Combine config defaults with interactive mode (if configured)
-spfm lastfm recent-scrobbles -i -s 3 --period-minimum 2
+# One-time seed from a Spotify Extended Streaming History export (spotify.com account data)
+spfm spotify import-history -f ~/Downloads/my_spotify_data
 ```
 
 **Configuration** (optional, in `spotfm.toml`):
 ```toml
-[lastfm]
-api_key = "..."
-api_secret = "..."
-username = "..."
-password_hash = "..."
-scrobbles_minimum = 2      # Minimum total scrobbles (default: 4)
-period_minimum = 1         # Minimum in period window (unset/omitted: no filter; 1: require ≥1 in period)
+[plays]
+period = 90          # window in days for the in-period play count
+plays_minimum = 2    # minimum total plays to include
+period_minimum = 2   # minimum plays within the window
 ```
 
 ### Track Count Logging
@@ -179,7 +180,7 @@ Use for tracking library growth, auditing new track additions, or workflow analy
 
 ## Webapp
 
-A FastAPI web UI for browsing playlists/tracks, running duplicate detection, updating playlists, syncing Liked Songs, and fetching Last.FM scrobbles. Intended for single-user access on localhost or a private network.
+A FastAPI web UI for browsing playlists/tracks, running duplicate detection, updating playlists, syncing Liked Songs, and browsing listening history (recent plays). Intended for single-user access on localhost or a private network.
 
 **Configuration** (in `spotfm.toml`):
 
@@ -202,7 +203,7 @@ uv sync --all-extras
 uv run spfm-web
 ```
 
-The browser prompts for credentials once (password is the `api_key`, username can be anything). Long-running operations (playlist updates, discovery, duplicate-name scans, scrobble fetches) run as background jobs with live log output on their job page.
+The browser prompts for credentials once (password is the `api_key`, username can be anything). Long-running operations (playlist updates, discovery, duplicate-name scans, play syncs) run as background jobs with live log output on their job page.
 
 For common Docker and Spotify authentication questions (first-time auth in a container, token cache sharing, stuck jobs), see the [FAQ](FAQ.md).
 

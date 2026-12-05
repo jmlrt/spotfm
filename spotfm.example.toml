@@ -1,13 +1,13 @@
 [web]
 api_key = ""  # any random string; the browser asks for it once via HTTP Basic auth
 
-[lastfm]
-api_key = ""
-api_secret = ""
-username = ""
-password_hash = ""
-# scrobbles_minimum = 4  # Minimum total scrobbles to include in recent-scrobbles results (default: 4)
-# period_minimum = 2     # Minimum scrobbles in the period window (default: no filter when unset; set to >=1 to require at least that many)
+[plays]
+# Listening history is polled from Spotify (GET /me/player/recently-played) by the
+# sync-plays command and by the hourly job in the web app; recent-plays queries it locally.
+# period = 90              # Window in days for the "in period" play count (default: 90)
+# plays_minimum = 2        # Minimum total plays to include in recent-plays results (default: 2)
+# period_minimum = 2       # Minimum plays within the period window (default: 2)
+# poll_interval_seconds = 3600  # Hourly play poll in the web app (default: 3600)
 
 [spotify]
 client_id = ""
