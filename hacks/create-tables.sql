@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS tracks(
   created_at TEXT,      -- When first discovered
   last_seen_at TEXT,    -- Last seen in any playlist
   liked INTEGER DEFAULT 0, -- 1 when in Liked Songs (saved tracks)
-  liked_at TEXT         -- When the track was saved to Liked Songs (Spotify added_at)
+  liked_at TEXT,        -- When the track was saved to Liked Songs (Spotify added_at)
+  duration_ms INTEGER   -- Track duration from the Spotify API payload (duplicate categorization)
 );
 
 -- DROP TABLE albums;

@@ -339,6 +339,79 @@ class TestTrackSyncToDb:
 
 
 @pytest.mark.unit
+class TestDurationMs:
+    """duration_ms is stored on tracks (schema migration + sync), issue #63."""
+
+    def test_duration_ms_column_added_by_migration(self, temp_database):
+        """conftest schema predates duration_ms; migration must add it, idempotently."""
+        conn = sqlite3.connect(str(temp_database))
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(tracks)").fetchall()]
+        conn.close()
+        assert "duration_ms" not in columns
+
+        sqlite.migrate_database_schema(temp_database)
+        sqlite.migrate_database_schema(temp_database)  # must not raise
+
+        conn = sqlite3.connect(str(temp_database))
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(tracks)").fetchall()]
+        conn.close()
+        assert "duration_ms" in columns
+
+    def _synced_track(self, temp_database, temp_cache_dir, monkeypatch):
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        track = Track("track123")
+        track.name = "Test Track"
+        track.album_id = "album123"
+        track.updated = "2024-01-01"
+        track.duration_ms = 213000
+        track.artists = []
+        track.sync_to_db(None)
+        return track
+
+    def test_sync_to_db_stores_duration_ms(self, temp_database, temp_cache_dir, monkeypatch):
+        self._synced_track(temp_database, temp_cache_dir, monkeypatch)
+
+        conn = sqlite3.connect(temp_database)
+        row = conn.execute("SELECT duration_ms FROM tracks WHERE id = 'track123'").fetchone()
+        conn.close()
+        assert row is not None
+        assert row[0] == 213000
+
+    def test_sync_to_db_preserves_duration_ms_when_unset(self, temp_database, temp_cache_dir, monkeypatch):
+        """A re-sync without a payload (duration_ms None) must not erase the stored value."""
+        self._synced_track(temp_database, temp_cache_dir, monkeypatch)
+
+        track = Track("track123")
+        track.name = "Test Track"
+        track.album_id = "album123"
+        track.updated = "2024-01-02"
+        track.duration_ms = None
+        track.artists = []
+        track.sync_to_db(None)
+
+        conn = sqlite3.connect(temp_database)
+        row = conn.execute("SELECT duration_ms FROM tracks WHERE id = 'track123'").fetchone()
+        conn.close()
+        assert row[0] == 213000
+
+    def test_update_from_api_sets_duration_ms(self, mock_spotify_client):
+        mock_spotify_client.track.return_value["duration_ms"] = 245000
+        track = Track("track123")
+        track.update_from_api(mock_spotify_client)
+        assert track.duration_ms == 245000
+
+    def test_update_from_db_reads_duration_ms(self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client):
+        self._synced_track(temp_database, temp_cache_dir, monkeypatch)
+
+        track = Track("track123")
+        assert track.update_from_db(mock_spotify_client) is True
+        assert track.duration_ms == 213000
+
+
+@pytest.mark.unit
 class TestTrackGetTrack:
     """Tests for Track.get_track class method."""
 
