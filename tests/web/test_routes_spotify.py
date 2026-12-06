@@ -335,3 +335,99 @@ def test_tracks_sort_by_liked_mixed_rows(authed_client, temp_database, monkeypat
     # desc puts the liked track first
     resp = authed_client.get("/tracks?playlist=none&sort=liked&dir=desc")
     assert resp.text.index("Liked One") < resp.text.index("Plain One")
+
+
+@pytest.mark.unit
+def test_duplicates_names_shows_category(authed_client, monkeypatch):
+    import types
+
+    import spotfm.web.routes.spotify as spotify_routes
+
+    fake_job = types.SimpleNamespace(
+        result=[
+            {
+                "track1": "Test Song",
+                "artists1": "Artist One",
+                "playlists1": "Playlist One",
+                "track2": "Test Song - Remastered",
+                "artists2": "Artist One",
+                "playlists2": "Playlist Two",
+                "score": 100,
+                "ratio_type": "token_set_ratio",
+                "category": "SAFE",
+            },
+            {
+                "track1": "Second Song",
+                "artists1": "Artist One",
+                "playlists1": "Playlist One",
+                "track2": "Second Song - Remix",
+                "artists2": "Artist One",
+                "playlists2": "Playlist Two",
+                "score": 95,
+                "ratio_type": "token_set_ratio",
+                "category": "QUESTIONABLE",
+            },
+        ]
+    )
+    monkeypatch.setattr(spotify_routes, "get_latest_job", lambda name: fake_job)
+    resp = authed_client.get("/duplicates/names")
+    assert resp.status_code == 200
+    assert "Category" in resp.text
+    assert "SAFE" in resp.text
+    assert "QUESTIONABLE" in resp.text
+
+
+@pytest.mark.unit
+def test_duplicates_names_sort_by_category(authed_client, monkeypatch):
+    import types
+
+    import spotfm.web.routes.spotify as spotify_routes
+
+    fake_job = types.SimpleNamespace(
+        result=[
+            {
+                "track1": "A Song",
+                "artists1": "A",
+                "playlists1": "P1",
+                "track2": "A Song - Remix",
+                "artists2": "A",
+                "playlists2": "P2",
+                "score": 95,
+                "ratio_type": "token_set_ratio",
+                "category": "QUESTIONABLE",
+            },
+            {
+                "track1": "B Song",
+                "artists1": "A",
+                "playlists1": "P1",
+                "track2": "B Song",
+                "artists2": "A",
+                "playlists2": "P2",
+                "score": 100,
+                "ratio_type": "ratio",
+                "category": "SAFE",
+            },
+        ]
+    )
+    monkeypatch.setattr(spotify_routes, "get_latest_job", lambda name: fake_job)
+    resp = authed_client.get("/duplicates/names?sort=category&dir=asc")
+    assert resp.status_code == 200
+    # NOT_A_DUPE < QUESTIONABLE < SAFE alphabetically; QUESTIONABLE row before SAFE
+    assert resp.text.index("QUESTIONABLE") < resp.text.index("SAFE")
+
+
+@pytest.mark.unit
+def test_tracks_table_is_resizable(authed_client, temp_database):
+    _insert_playlist(temp_database, "pl1", "My Playlist")
+    _insert_track(temp_database, "t1", "Some Song")
+    conn = sqlite3.connect(str(temp_database))
+    conn.execute(
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES (?, ?, ?)",
+        ("pl1", "t1", "2024-01-01T00:00:00Z"),
+    )
+    conn.commit()
+    conn.close()
+    resp = authed_client.get("/tracks")
+    assert resp.status_code == 200
+    assert '<table class="resizable">' in resp.text
+    assert "/static/resizable.js" in resp.text
