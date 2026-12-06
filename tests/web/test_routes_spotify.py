@@ -414,3 +414,20 @@ def test_duplicates_names_sort_by_category(authed_client, monkeypatch):
     assert resp.status_code == 200
     # NOT_A_DUPE < QUESTIONABLE < SAFE alphabetically; QUESTIONABLE row before SAFE
     assert resp.text.index("QUESTIONABLE") < resp.text.index("SAFE")
+
+
+@pytest.mark.unit
+def test_tracks_table_is_resizable(authed_client, temp_database):
+    _insert_playlist(temp_database, "pl1", "My Playlist")
+    _insert_track(temp_database, "t1", "Some Song")
+    conn = sqlite3.connect(str(temp_database))
+    conn.execute(
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES (?, ?, ?)",
+        ("pl1", "t1", "2024-01-01T00:00:00Z"),
+    )
+    conn.commit()
+    conn.close()
+    resp = authed_client.get("/tracks")
+    assert resp.status_code == 200
+    assert '<table class="resizable">' in resp.text
+    assert "/static/resizable.js" in resp.text
