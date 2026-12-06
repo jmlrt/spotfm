@@ -129,9 +129,20 @@ class TestSyncPlays:
         client.current_user_recently_played.return_value = {"items": []}
         assert plays.sync_plays(client) == 0
 
-    def test_poll_timestamp_floored_to_seconds_for_import_dedup(self, db, tmp_path):
-        """A polled play with ms precision must dedupe against the same listen imported
-        at second precision (Extended Streaming History has no sub-second timestamps)."""
+    def test_poll_preserves_millisecond_precision(self, db):
+        """played_at_ms keeps full ms precision: it drives feed ordering and the `after` cursor."""
+        client = MagicMock()
+        client.current_user_recently_played.return_value = {
+            "items": [_recently_played_item("t1", "2026-03-10T10:00:00.500Z")]
+        }
+        inserted = plays.sync_plays(client)
+        assert inserted == 1
+        rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT played_at, played_at_ms FROM plays")
+        assert rows == [("2026-03-10T10:00:00.500Z", _ms("2026-03-10T10:00:00.500Z"))]
+
+    def test_poll_dedupes_same_listen_imported_at_second_precision(self, db, tmp_path):
+        """A polled play with ms precision must not double-count the same listen already
+        imported at second precision (Extended Streaming History has no sub-second ts)."""
         export = tmp_path / "export.json"
         export.write_text(
             json.dumps(
@@ -153,7 +164,7 @@ class TestSyncPlays:
             "items": [_recently_played_item("t1", "2026-03-10T10:00:00.500Z")]
         }
         inserted = plays.sync_plays(client)
-        assert inserted == 0  # same listen, different API precision -> deduped by PK
+        assert inserted == 0  # same listen, different API precision -> same-second dedupe
         rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT played_at_ms FROM plays")
         assert rows == [(_ms("2026-03-10T10:00:00Z"),)]
 
@@ -226,6 +237,15 @@ class TestPlayFeed:
         assert [p["title"] for p in plays.play_feed(window="30")["plays"]] == ["D1", "D10"]
         assert [p["title"] for p in plays.play_feed(window="90")["plays"]] == ["D1", "D10", "D40"]
         assert [p["title"] for p in plays.play_feed(window="all")["plays"]] == ["D1", "D10", "D40", "D100"]
+
+    def test_subsecond_ordering_across_precisions(self, db):
+        """Mixed-precision timestamps order by played_at_ms: a polled play at .500 sorts
+        after an imported play in the same second, not by track ID or text sort."""
+        base = _ms("2026-03-10T10:00:00Z")
+        _insert_play("t1", "2026-03-10T10:00:00.000Z", name="Imported", played_at_ms=base)
+        _insert_play("t2", "2026-03-10T10:00:00.500Z", name="Polled", played_at_ms=base + 500)
+        feed = plays.play_feed(window="all")
+        assert [p["title"] for p in feed["plays"]] == ["Polled", "Imported"]
 
     def test_invalid_window_raises(self, db):
         with pytest.raises(ValueError, match="Invalid window"):
@@ -329,6 +349,41 @@ class TestImportHistory:
         assert plays.import_history(export) == 1
         rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT track_id FROM plays")
         assert rows == [("t1",)]
+
+    def test_import_skips_listen_already_polled_in_same_second(self, db, tmp_path):
+        """Import runs after polling: an export entry at second precision must not
+        double-count a listen already stored at ms precision; the polled row wins."""
+        client = MagicMock()
+        client.current_user_recently_played.return_value = {
+            "items": [_recently_played_item("t1", "2026-03-10T10:00:00.500Z")]
+        }
+        assert plays.sync_plays(client) == 1
+        export = tmp_path / "export.json"
+        self._write_export(
+            export,
+            [
+                {
+                    "ts": "2026-03-10T10:00:00Z",  # same listen as the polled .500Z play
+                    "spotify_track_uri": "spotify:track:t1",
+                    "master_metadata_track_name": "S",
+                    "master_metadata_album_artist_name": "A",
+                    "ms_played": 180000,
+                },
+                {
+                    "ts": "2026-03-10T11:00:00Z",  # genuinely new listen
+                    "spotify_track_uri": "spotify:track:t2",
+                    "master_metadata_track_name": "S2",
+                    "master_metadata_album_artist_name": "A2",
+                    "ms_played": 200000,
+                },
+            ],
+        )
+        assert plays.import_history(export) == 2  # rows read, before dedup
+        rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT track_id, played_at_ms FROM plays ORDER BY played_at_ms")
+        assert rows == [
+            ("t1", _ms("2026-03-10T10:00:00.500Z")),
+            ("t2", _ms("2026-03-10T11:00:00Z")),
+        ]
 
     def test_missing_path_raises(self, db, tmp_path):
         with pytest.raises(FileNotFoundError):
