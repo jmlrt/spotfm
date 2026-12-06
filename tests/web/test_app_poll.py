@@ -76,9 +76,15 @@ def test_poll_loop_repeats_and_skips_while_sync_running(app):
                 time.sleep(0.01)
             assert len(sync_calls) == 1, "poll must skip spawning while a sync is still running"
             release_first_sync.set()
-            # After the first sync completes, the next poll must fire again
+            # After the first sync completes, the next poll must fire again.
+            # Assert >= 2, not == 2: once the second sync completes instantly,
+            # the loop may already have fired a third before this thread wakes —
+            # on a loaded CI runner the == 2 window is a race (observed as
+            # "assert 3 == 2" under coverage). The skip-while-running invariant
+            # is covered deterministically by the == 1 assert above and by
+            # max_concurrent == 1 below.
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and len(sync_calls) < 2:
                 time.sleep(0.01)
-            assert len(sync_calls) == 2, "poll loop did not fire a second sync after completion"
+            assert len(sync_calls) >= 2, "poll loop did not fire a second sync after completion"
             assert max_concurrent == 1

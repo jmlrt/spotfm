@@ -68,12 +68,52 @@ LIKED_PAGE_SIZE = 50  # Max page size for GET /me/tracks
 LIKED_CONTAINS_CHUNK = 40  # Max URIs per GET /me/library/contains call (API limit)
 LIKED_FETCH_DELAY = 0.1  # Seconds between API calls (prevents 429 errors)
 LIKED_DB_CHUNK = 900  # SQLite bound-parameter batch size (limit is 999)
+# 429 backoff: the client is configured with no auto-retry, so a rate-limit
+# response surfaces as SpotifyException(http_status=429) with the response
+# headers attached. Honor Retry-After plus a margin before retrying.
+LIKED_429_MAX_ATTEMPTS = 5  # Total attempts per API call before giving up
+LIKED_429_BACKOFF_MARGIN = 0.5  # Extra seconds on top of the Retry-After header
 
 
 def _chunked(seq, size):
     """Yield successive chunks of seq, each with at most size elements."""
     for i in range(0, len(seq), size):
         yield seq[i : i + size]
+
+
+def _call_with_429_backoff(fn, *args, **kwargs):
+    """Call a spotipy method, backing off on HTTP 429 per the Retry-After header.
+
+    The client is configured with retries=0/status_retries=0, so a 429 is raised
+    as SpotifyException(http_status=429, headers=<response headers>). Sleep
+    Retry-After (plus a small margin) and retry, up to LIKED_429_MAX_ATTEMPTS
+    attempts; re-raise the last 429 (or any non-429 error) when exhausted.
+    """
+    for attempt in range(1, LIKED_429_MAX_ATTEMPTS + 1):
+        try:
+            return fn(*args, **kwargs)
+        except SpotifyException as e:
+            if e.http_status != 429 or attempt == LIKED_429_MAX_ATTEMPTS:
+                raise
+            retry_after = 0
+            if e.headers:
+                try:
+                    retry_after = int(e.headers.get("Retry-After", 0))
+                except TypeError, ValueError:
+                    retry_after = 0
+            delay = retry_after + LIKED_429_BACKOFF_MARGIN
+            # Lazy fallback: getattr's default is evaluated eagerly, and repr()
+            # of a partially hydrated Track can itself raise — never render it
+            fn_name = getattr(fn, "__name__", None) or type(fn).__name__
+            logging.warning(
+                "Rate limited (429) on %s; retrying in %.1fs (attempt %d/%d)",
+                fn_name,
+                delay,
+                attempt + 1,
+                LIKED_429_MAX_ATTEMPTS,
+            )
+            sleep(delay)
+    return None  # unreachable: the last attempt either returns or raises
 
 
 def _extract_saved_track_id(item):
@@ -137,7 +177,7 @@ def _collect_saved_tracks(client, first_page=None, threshold=None):
     ordered = True
     prev_added_at = None
     if first_page is None:
-        first_page = client.current_user_saved_tracks(limit=LIKED_PAGE_SIZE, market=MARKET)
+        first_page = _call_with_429_backoff(client.current_user_saved_tracks, limit=LIKED_PAGE_SIZE, market=MARKET)
     results = first_page
     while True:
         items = results.get("items") or []
@@ -155,7 +195,7 @@ def _collect_saved_tracks(client, first_page=None, threshold=None):
         if not results.get("next"):
             return saved, ordered
         sleep(LIKED_FETCH_DELAY)
-        results = client.next(results)
+        results = _call_with_429_backoff(client.next, results)
 
 
 def _tracks_in_db(track_ids):
@@ -221,7 +261,7 @@ def _apply_liked_additions(client, additions):
                     sleep(LIKED_FETCH_DELAY)
                 try:
                     track = Track(tid, client)
-                    track.update_from_track(item["track"], client)
+                    _call_with_429_backoff(track.update_from_track, item["track"], client)
                     track.sync_to_db(client)
                 except (KeyError, TypeError, SpotifyException) as e:
                     logging.warning("Skipping relinked liked track %s: %s", tid, e)
@@ -260,7 +300,7 @@ def _detect_and_remove_unliked(client):
     for idx, chunk in enumerate(_chunked(liked_ids, LIKED_CONTAINS_CHUNK)):
         if idx:
             sleep(LIKED_FETCH_DELAY)
-        flags = client.current_user_saved_tracks_contains(chunk)
+        flags = _call_with_429_backoff(client.current_user_saved_tracks_contains, chunk)
         removed.extend(track_id for track_id, liked in zip(chunk, flags, strict=False) if not liked)
 
     if removed:
@@ -340,7 +380,7 @@ def update_liked_tracks(client):
     ).fetchone()
     state_total, state_newest = _load_liked_sync_state()
 
-    results = client.current_user_saved_tracks(limit=LIKED_PAGE_SIZE, market=MARKET)
+    results = _call_with_429_backoff(client.current_user_saved_tracks, limit=LIKED_PAGE_SIZE, market=MARKET)
     total = results.get("total") or 0
     items = results.get("items") or []
     newest_added_at = items[0].get("added_at") if items else None
