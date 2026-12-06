@@ -18,7 +18,13 @@ class Client:
     def __init__(self, client_id, client_secret, redirect_uri=REDIRECT_URI, scope=SCOPE):
         handler = CacheFileHandler(cache_path=TOKEN_CACHE_FILE)
         self.client = spotipy.Spotify(
+            # retries=0 alone does NOT disable spotipy's auto-retry: it only zeroes
+            # urllib3's `total` counter, which urllib3 treats as unlimited (falsy
+            # counters are ignored), while `status_retries` still defaults to 3 on
+            # 429/5xx. status_retries=0 is required for a real no-auto-retry client;
+            # rate limiting is done via sleep() and explicit 429 backoff instead.
             retries=0,
+            status_retries=0,
             auth_manager=SpotifyOAuth(
                 client_id=client_id,
                 client_secret=client_secret,

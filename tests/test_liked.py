@@ -13,6 +13,7 @@ import sqlite3
 from unittest.mock import MagicMock
 
 import pytest
+from spotipy.exceptions import SpotifyException
 
 from spotfm import sqlite, utils
 from spotfm.spotify import misc
@@ -686,3 +687,100 @@ class TestLikedSyncEdgeCases:
         client.update_playlists(excluded_playlists=[], playlists_patterns=None)
 
         client.client.current_user_saved_tracks.assert_not_called()
+
+
+@pytest.mark.unit
+class TestLiked429Backoff:
+    """The liked sync backs off on HTTP 429 per the Retry-After header.
+
+    The client is configured with no auto-retry, so a 429 surfaces as
+    SpotifyException(http_status=429) with the response headers attached.
+    """
+
+    def _flaky_client(self, monkeypatch, raises):
+        """One-page saved client whose contains check raises `raises` on call 1."""
+        client = make_saved_client(pages=[[_saved_item("t1", "2026-01-01T00:00:00Z")]], total=1)
+        sleeps = []
+        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
+        attempts = {"n": 0}
+        real_contains = client.current_user_saved_tracks_contains.side_effect
+
+        def flaky_contains(ids):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise raises
+            return real_contains(ids)
+
+        client.current_user_saved_tracks_contains.side_effect = flaky_contains
+        return client, attempts, sleeps
+
+    def test_429_honors_retry_after_then_succeeds(self, temp_database, monkeypatch):
+        _setup_db(monkeypatch, temp_database)
+        _insert_track(temp_database, "t1")
+        client, attempts, sleeps = self._flaky_client(
+            monkeypatch, SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"})
+        )
+
+        result = misc.update_liked_tracks(client)
+
+        assert result["added"] == 1
+        assert result["removed"] == 0
+        assert attempts["n"] == 2
+        assert sleeps == [2 + misc.LIKED_429_BACKOFF_MARGIN]
+
+    def test_429_without_retry_after_uses_margin_only(self, temp_database, monkeypatch):
+        _setup_db(monkeypatch, temp_database)
+        _insert_track(temp_database, "t1")
+        client, attempts, sleeps = self._flaky_client(monkeypatch, SpotifyException(429, -1, "rate limited"))
+
+        result = misc.update_liked_tracks(client)
+
+        assert result["added"] == 1
+        assert attempts["n"] == 2
+        assert sleeps == [misc.LIKED_429_BACKOFF_MARGIN]
+
+    def test_429_malformed_retry_after_falls_back_to_margin(self, temp_database, monkeypatch):
+        _setup_db(monkeypatch, temp_database)
+        _insert_track(temp_database, "t1")
+        client, attempts, sleeps = self._flaky_client(
+            monkeypatch, SpotifyException(429, -1, "rate limited", headers={"Retry-After": "soon"})
+        )
+
+        result = misc.update_liked_tracks(client)
+
+        assert result["added"] == 1
+        assert attempts["n"] == 2
+        assert sleeps == [misc.LIKED_429_BACKOFF_MARGIN]
+
+    def test_429_exhausted_reraises(self, temp_database, monkeypatch):
+        _setup_db(monkeypatch, temp_database)
+        _insert_track(temp_database, "t1")
+        client = make_saved_client(pages=[[_saved_item("t1", "2026-01-01T00:00:00Z")]], total=1)
+        sleeps = []
+        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
+        attempts = {"n": 0}
+
+        def always_429(ids):
+            attempts["n"] += 1
+            raise SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"})
+
+        client.current_user_saved_tracks_contains.side_effect = always_429
+
+        with pytest.raises(SpotifyException) as exc_info:
+            misc.update_liked_tracks(client)
+
+        assert exc_info.value.http_status == 429
+        assert attempts["n"] == misc.LIKED_429_MAX_ATTEMPTS
+        assert sleeps == [1 + misc.LIKED_429_BACKOFF_MARGIN] * (misc.LIKED_429_MAX_ATTEMPTS - 1)
+
+    def test_non_429_error_propagates_without_backoff(self, temp_database, monkeypatch):
+        _setup_db(monkeypatch, temp_database)
+        _insert_track(temp_database, "t1")
+        client, attempts, sleeps = self._flaky_client(monkeypatch, SpotifyException(500, -1, "server error"))
+
+        with pytest.raises(SpotifyException) as exc_info:
+            misc.update_liked_tracks(client)
+
+        assert exc_info.value.http_status == 500
+        assert attempts["n"] == 1
+        assert sleeps == []
