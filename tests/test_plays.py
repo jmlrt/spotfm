@@ -391,6 +391,23 @@ class TestImportHistory:
             ("t2", _ms("2026-03-10T11:00:00Z")),
         ]
 
+    def test_insert_plays_dedupes_same_second_atomically(self, db):
+        """The whole-second overlap guard lives inside the INSERT statement, so even a
+        row that bypassed the batch pre-filter (e.g. a concurrent import/poll racing
+        between check and write) is deduped: the check and write are one statement."""
+        _insert_play("t1", "2026-03-10T10:00:00.500Z")  # polled row, ms precision
+        # Second-precision import row in the same whole second, inserted directly
+        inserted = plays._insert_plays([("t1", "2026-03-10T10:00:00Z", _ms("2026-03-10T10:00:00Z"), "S", "A")])
+        assert inserted == 0
+        # A row in a different second is still stored
+        inserted = plays._insert_plays([("t1", "2026-03-10T10:00:01Z", _ms("2026-03-10T10:00:01Z"), "S", "A")])
+        assert inserted == 1
+        rows = sqlite.query_db_select(sqlite.DATABASE, "SELECT track_id, played_at_ms FROM plays ORDER BY played_at_ms")
+        assert rows == [
+            ("t1", _ms("2026-03-10T10:00:00.500Z")),
+            ("t1", _ms("2026-03-10T10:00:01Z")),
+        ]
+
     def test_missing_path_raises(self, db, tmp_path):
         with pytest.raises(FileNotFoundError):
             plays.import_history(tmp_path / "nope.json")

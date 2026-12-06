@@ -75,7 +75,14 @@ def _extract_played_track_id(item):
 def _insert_plays(rows):
     """Insert (track_id, played_at, played_at_ms, name, artists) rows, deduped by PK.
 
-    Returns the number of rows actually inserted (INSERT OR IGNORE skips overlaps).
+    The whole-second overlap guard lives inside the INSERT itself, so the check and
+    the write are one atomic statement: a concurrent sync/import that stores the same
+    listen between our pre-filter and this insert is still deduped (SQLite serializes
+    writers, and a single INSERT ... SELECT ... WHERE NOT EXISTS holds the write lock
+    for the whole statement). INSERT OR IGNORE additionally skips exact
+    (track_id, played_at_ms) PK collisions.
+
+    Returns the number of rows actually inserted.
     """
     if not rows:
         return 0
@@ -83,8 +90,18 @@ def _insert_plays(rows):
     before = con.total_changes
     cur = con.cursor()
     cur.executemany(
-        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists) VALUES (?, ?, ?, ?, ?)",
-        rows,
+        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists)"
+        " SELECT ?, ?, ?, ?, ?"
+        " WHERE NOT EXISTS ("
+        "   SELECT 1 FROM plays p"
+        "   WHERE p.track_id = ?"
+        "     AND p.played_at_ms >= (? / 1000) * 1000"
+        "     AND p.played_at_ms < (? / 1000) * 1000 + 1000"
+        " )",
+        [
+            (track_id, played_at, played_at_ms, name, artists, track_id, played_at_ms, played_at_ms)
+            for track_id, played_at, played_at_ms, name, artists in rows
+        ],
     )
     con.commit()
     return con.total_changes - before
