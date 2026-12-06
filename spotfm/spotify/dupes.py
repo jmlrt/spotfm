@@ -6,6 +6,7 @@ using both exact ID matching and fuzzy name matching.
 
 import csv
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,73 @@ from pathlib import Path
 from rapidfuzz import fuzz, process
 
 from spotfm import sqlite
+
+# Dupe pair categories (issue #64)
+SAFE = "SAFE"
+QUESTIONABLE = "QUESTIONABLE"
+NOT_A_DUPE = "NOT_A_DUPE"
+
+# Two durations count as the same recording when the shorter is at least 90% of the longer
+DURATION_MATCH_RATIO = 0.90
+
+# Sequels / different compositions: "Pt. 2", "Part II", "2.0", standalone roman numerals
+_SEQUEL_RE = re.compile(r"\b(?:pt|part)\.?\s*(?:\d+|ii|iii|iv)\b|\b\d+\.\d+\b|\b(?:ii|iii|iv)\b", re.IGNORECASE)
+_MEDLEY_RE = re.compile(r"\bmedley\b", re.IGNORECASE)
+# A remix is a different audio version even at identical length
+_REMIX_RE = re.compile(r"\bremix", re.IGNORECASE)
+# Version markers used when no duration info is available
+_VERSION_RE = re.compile(
+    r"\b(?:live|version|edit|acoustic|session|instrumental|demo|karaoke|mono|stereo|mix|extended|unplugged)\b",
+    re.IGNORECASE,
+)
+
+
+def _artist_tokens(artists):
+    """Split a comma-separated artist string into normalized tokens for overlap checks."""
+    return {a.strip().lower() for a in artists.split(",") if a.strip()}
+
+
+def categorize_dupe_pair(name1, artists1, duration1, name2, artists2, duration2):
+    """Classify a fuzzy-matched track pair as SAFE, QUESTIONABLE, or NOT_A_DUPE.
+
+    - SAFE: same track under a different release/version label; durations match within 90%
+      (same recording, different encoding)
+    - QUESTIONABLE: original vs remix, studio vs live, differently named versions
+    - NOT_A_DUPE: sequels (Pt. 2, II, 2.0), medleys, unrelated collaborations
+
+    Args:
+        name1, name2: Track names (without artist prefix)
+        artists1, artists2: Comma-separated artist strings
+        duration1, duration2: Track durations in ms (None when unknown)
+
+    Returns:
+        One of SAFE, QUESTIONABLE, NOT_A_DUPE
+    """
+    n1 = name1.lower()
+    n2 = name2.lower()
+
+    # Sequels, medleys, and disjoint artists are not duplicates
+    if bool(_SEQUEL_RE.search(n1)) != bool(_SEQUEL_RE.search(n2)):
+        return NOT_A_DUPE
+    if _MEDLEY_RE.search(n1) or _MEDLEY_RE.search(n2):
+        return NOT_A_DUPE
+    if artists1 and artists2 and not (_artist_tokens(artists1) & _artist_tokens(artists2)):
+        return NOT_A_DUPE
+
+    # A remix is a different audio version even at the same length
+    if bool(_REMIX_RE.search(n1)) != bool(_REMIX_RE.search(n2)):
+        return QUESTIONABLE
+
+    # Same recording (possibly different encoding) when durations match within 90%
+    if duration1 and duration2:
+        shorter, longer = sorted((duration1, duration2))
+        return SAFE if shorter / longer >= DURATION_MATCH_RATIO else QUESTIONABLE
+
+    # Without durations, a version marker in only one name makes the pair questionable
+    if bool(_VERSION_RE.search(n1)) != bool(_VERSION_RE.search(n2)):
+        return QUESTIONABLE
+
+    return SAFE
 
 
 def get_playlists_for_track(track_id):
@@ -181,7 +249,8 @@ def get_fuzzy_match_candidates(excluded_playlist_ids=None, min_name_length=3):
                            WHERE ta2.track_id = t.id)), ',', ', ') AS artists,
             GROUP_CONCAT(p.id || '~' || p.name, '|||') AS playlists,
             LOWER(SUBSTR(t.name, 1, 3)) AS name_prefix,
-            LENGTH(t.name) AS name_length
+            LENGTH(t.name) AS name_length,
+            t.duration_ms AS duration_ms
         FROM tracks t
         JOIN playlists_tracks pt ON t.id = pt.track_id
         JOIN playlists p ON pt.playlist_id = p.id
@@ -195,7 +264,7 @@ def get_fuzzy_match_candidates(excluded_playlist_ids=None, min_name_length=3):
     # Parse results into list of candidate dicts
     candidates = []
     for row in results:
-        track_id, track_name, artists, playlists_concat, name_prefix, name_length = row
+        track_id, track_name, artists, playlists_concat, name_prefix, name_length, duration_ms = row
         playlist_list = []
         if playlists_concat:
             for playlist_str in playlists_concat.split("|||"):
@@ -216,6 +285,7 @@ def get_fuzzy_match_candidates(excluded_playlist_ids=None, min_name_length=3):
                 "full_name": full_name,
                 "name_prefix": name_prefix,
                 "name_length": name_length,
+                "duration_ms": duration_ms,
                 "playlist_id_set": playlist_id_set,
             }
         )
@@ -235,8 +305,6 @@ def is_likely_false_positive(track1_name, track2_name, track1_artists, track2_ar
     Returns:
         True if this is likely a false positive, False if it's a legitimate duplicate candidate
     """
-    import re
-
     name1_lower = track1_name.lower().strip()
     name2_lower = track2_name.lower().strip()
 
@@ -467,12 +535,15 @@ def find_duplicate_names(excluded_playlist_ids=None, threshold=95):
                 playlists2_str = ",".join(playlist2_names)
 
                 # Normalize playlist pairs: ensure they're always in alphabetical order
+                duration1 = track1.get("duration_ms")
+                duration2 = track2.get("duration_ms")
                 if playlists1_str > playlists2_str:
                     # Swap if needed to maintain alphabetical order
                     playlists1_str, playlists2_str = playlists2_str, playlists1_str
-                    # Also swap artists and tracks to maintain correspondence
+                    # Also swap artists, tracks, and durations to maintain correspondence
                     track1_name, track2_name = track2["name"], track1["name"]
                     artists1_str, artists2_str = track2["artists"], track1["artists"]
+                    duration1, duration2 = duration2, duration1
                 else:
                     track1_name = track1["name"]
                     track2_name = track2["name"]
@@ -489,6 +560,9 @@ def find_duplicate_names(excluded_playlist_ids=None, threshold=95):
                         "playlists2": playlists2_str,
                         "score": best_score,
                         "ratio_type": ratio_type,
+                        "category": categorize_dupe_pair(
+                            track1_name, artists1_str, duration1, track2_name, artists2_str, duration2
+                        ),
                     }
                 )
 
