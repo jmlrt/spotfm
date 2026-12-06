@@ -82,3 +82,80 @@ def test_poll_loop_repeats_and_skips_while_sync_running(app):
                 time.sleep(0.01)
             assert len(sync_calls) == 2, "poll loop did not fire a second sync after completion"
             assert max_concurrent == 1
+
+
+@pytest.mark.unit
+def test_poll_loop_survives_iteration_error(app, caplog):
+    """A raising poll iteration (e.g. create_job failure) must be logged and the loop
+    must keep polling on subsequent intervals."""
+    import logging
+
+    import spotfm.web.app as web_app
+
+    sync_calls = []
+    create_calls = []
+    first_sync_started = threading.Event()
+    release_first_sync = threading.Event()
+
+    real_create_job = web_app.create_job
+
+    def flaky_create_job(name):
+        create_calls.append(name)
+        if len(create_calls) == 1:
+            raise RuntimeError("injected registry failure")
+        return real_create_job(name)
+
+    def fake_sync(_client):
+        sync_calls.append(len(sync_calls) + 1)
+        if sync_calls[-1] == 1:
+            first_sync_started.set()
+            release_first_sync.wait(timeout=10)
+        return 0
+
+    sleep_calls = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(_interval):
+        sleep_calls.append(1)
+        # Stop once the second sync has fired, proving the loop survived the error
+        if len(sync_calls) >= 2 and len(sleep_calls) >= 3:
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    fake_asyncio = mock.MagicMock(wraps=asyncio)
+    fake_asyncio.sleep = fake_sleep
+
+    with (
+        mock.patch("spotfm.web.app.spotify_client.Client") as mock_client_cls,
+        mock.patch("spotfm.web.app.asyncio", fake_asyncio),
+        mock.patch("spotfm.web.app.plays_module.sync_plays", fake_sync),
+        mock.patch("spotfm.web.app.create_job", flaky_create_job),
+    ):
+        mock_client_cls.return_value = mock.MagicMock()
+        with TestClient(app, raise_server_exceptions=True):
+            assert first_sync_started.wait(timeout=5), "poll never recovered after the injected failure"
+            release_first_sync.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and len(sync_calls) < 2:
+                time.sleep(0.01)
+            assert len(sync_calls) == 2, "poll loop died after the injected create_job failure"
+            assert len(create_calls) == 3, "expected one failed attempt plus two successful spawns"
+
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("poll" in r.getMessage().lower() for r in error_records), "iteration failure was not logged"
+
+
+@pytest.mark.unit
+def test_lifespan_shutdown_cancels_and_awaits_poll_task(app):
+    """Teardown must cancel the poll task AND await it, so the task is done (not pending)
+    once the client context exits."""
+    with (
+        mock.patch("spotfm.web.app.spotify_client.Client") as mock_client_cls,
+        mock.patch("spotfm.web.app.plays_module.sync_plays", lambda _client: 0),
+    ):
+        mock_client_cls.return_value = mock.MagicMock()
+        with TestClient(app, raise_server_exceptions=True):
+            task = app.state.plays_poll_task
+            assert not task.done()
+        assert task.done(), "poll task still pending after lifespan shutdown"
+        assert task.cancelled(), "poll task should end via cancellation"
