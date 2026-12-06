@@ -204,6 +204,54 @@ class TestRecentPlays:
 
 
 @pytest.mark.unit
+class TestPlayFeed:
+    def test_returns_plays_newest_first_with_url(self, db):
+        _insert_play("t1", "2026-03-10T10:00:00.000Z", name="Old", played_at_ms=_days_ago_ms(3))
+        _insert_play("t2", "2026-03-12T10:00:00.000Z", name="New", artists="Artist B", played_at_ms=_days_ago_ms(1))
+        feed = plays.play_feed(window="all")
+        assert [p["title"] for p in feed["plays"]] == ["New", "Old"]
+        assert feed["plays"][0]["artist"] == "Artist B"
+        assert feed["plays"][0]["url"] == "https://open.spotify.com/track/t2"
+        assert feed["total"] == 2
+        assert feed["total_pages"] == 1
+        assert feed["page"] == 1
+
+    def test_window_filters_by_age(self, db):
+        _insert_play("t1", "2026-03-14T10:00:00.000Z", name="D1", played_at_ms=_days_ago_ms(1))
+        _insert_play("t2", "2026-03-10T10:00:00.000Z", name="D10", played_at_ms=_days_ago_ms(10))
+        _insert_play("t3", "2026-02-10T10:00:00.000Z", name="D40", played_at_ms=_days_ago_ms(40))
+        _insert_play("t4", "2025-12-10T10:00:00.000Z", name="D100", played_at_ms=_days_ago_ms(100))
+
+        assert [p["title"] for p in plays.play_feed(window="7")["plays"]] == ["D1"]
+        assert [p["title"] for p in plays.play_feed(window="30")["plays"]] == ["D1", "D10"]
+        assert [p["title"] for p in plays.play_feed(window="90")["plays"]] == ["D1", "D10", "D40"]
+        assert [p["title"] for p in plays.play_feed(window="all")["plays"]] == ["D1", "D10", "D40", "D100"]
+
+    def test_invalid_window_raises(self, db):
+        with pytest.raises(ValueError, match="Invalid window"):
+            plays.play_feed(window="bogus")
+
+    def test_pagination_slices_and_clamps_page(self, db):
+        for i in range(1, 6):
+            _insert_play(f"t{i}", "2026-03-14T10:00:00.000Z", name=f"P{i}", played_at_ms=_days_ago_ms(i))
+        feed = plays.play_feed(window="all", page=1, page_size=2)
+        assert feed["total"] == 5
+        assert feed["total_pages"] == 3
+        assert [p["title"] for p in feed["plays"]] == ["P1", "P2"]
+        # Page beyond the end clamps to the last page
+        feed = plays.play_feed(window="all", page=99, page_size=2)
+        assert feed["page"] == 3
+        assert [p["title"] for p in feed["plays"]] == ["P5"]
+
+    def test_empty_table(self, db):
+        feed = plays.play_feed()
+        assert feed["plays"] == []
+        assert feed["total"] == 0
+        assert feed["total_pages"] == 1
+        assert feed["page"] == 1
+
+
+@pytest.mark.unit
 class TestImportHistory:
     def _write_export(self, path, entries):
         path.write_text(json.dumps(entries), encoding="utf-8")

@@ -30,35 +30,105 @@ def _seed_plays():
 
 
 @pytest.mark.unit
-def test_plays_form_shown_by_default(authed_client):
+def test_plays_log_shown_by_default(authed_client):
     resp = authed_client.get("/plays")
+    assert resp.status_code == 200
+    assert "Play Log" in resp.text
+    assert "Sync plays now" in resp.text
+    # The threshold filter form lives on /plays/frequent, not on the log
+    assert 'name="plays_minimum"' not in resp.text
+
+
+@pytest.mark.unit
+def test_plays_log_lists_plays_newest_first(authed_client):
+    _seed_plays()
+    resp = authed_client.get("/plays")
+    assert resp.status_code == 200
+    assert "Song One" in resp.text
+    assert "Song Two" in resp.text
+    # Newest first: the 1-day-old plays precede the 2-day-old one
+    assert resp.text.index("Song Two") < resp.text.index("Song One")
+
+
+@pytest.mark.unit
+def test_plays_log_window_param_filters_old_plays(authed_client):
+    from datetime import datetime, timedelta
+
+    old = datetime.now(UTC) - timedelta(days=100)
+    sqlite.execute_many(
+        sqlite.DATABASE,
+        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists) VALUES (?, ?, ?, ?, ?)",
+        [("t9", old.isoformat().replace("+00:00", "Z"), int(old.timestamp() * 1000), "Ancient Song", "Old Artist")],
+    )
+    _seed_plays()
+    resp = authed_client.get("/plays?window=7")
+    assert resp.status_code == 200
+    assert "Song One" in resp.text
+    assert "Ancient Song" not in resp.text
+    resp = authed_client.get("/plays?window=all")
+    assert "Ancient Song" in resp.text
+
+
+@pytest.mark.unit
+def test_plays_log_invalid_window_falls_back_to_default(authed_client):
+    _seed_plays()
+    resp = authed_client.get("/plays?window=bogus")
+    assert resp.status_code == 200
+    assert "Song One" in resp.text  # default 7-day window applied
+
+
+@pytest.mark.unit
+def test_plays_log_pagination_links_carry_window(authed_client):
+    from datetime import datetime
+
+    now = datetime.now(UTC)
+    rows = [
+        (f"t{i}", now.isoformat().replace("+00:00", "Z"), int(now.timestamp() * 1000) - i, f"S{i}", "A")
+        for i in range(105)
+    ]
+    sqlite.execute_many(
+        sqlite.DATABASE,
+        "INSERT OR IGNORE INTO plays (track_id, played_at, played_at_ms, name, artists) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    resp = authed_client.get("/plays?window=all")
+    assert resp.status_code == 200
+    assert "105 total" in resp.text
+    # base_url keeps the window param so page links stay within it (HTML-escaped &)
+    assert "window=all&amp;page=2" in resp.text
+
+
+@pytest.mark.unit
+def test_frequent_form_shown_by_default(authed_client):
+    resp = authed_client.get("/plays/frequent")
     assert resp.status_code == 200
     assert "Show plays" in resp.text
     assert "Sync plays now" in resp.text
 
 
 @pytest.mark.unit
-def test_plays_form_posts(authed_client):
+def test_frequent_form_posts(authed_client):
     """The form must submit via POST — GET must never query with user params."""
-    resp = authed_client.get("/plays")
+    resp = authed_client.get("/plays/frequent")
     assert resp.status_code == 200
     assert 'method="post"' in resp.text
+    assert 'action="/plays/frequent"' in resp.text
 
 
 @pytest.mark.unit
-def test_plays_query_returns_tracks_meeting_thresholds(authed_client):
+def test_frequent_query_returns_tracks_meeting_thresholds(authed_client):
     _seed_plays()
-    resp = authed_client.post("/plays", data={"period": "90", "plays_minimum": "2", "period_minimum": "2"})
+    resp = authed_client.post("/plays/frequent", data={"period": "90", "plays_minimum": "2", "period_minimum": "2"})
     assert resp.status_code == 200
     assert "Song One" in resp.text
     assert "Song Two" not in resp.text  # only 1 play
 
 
 @pytest.mark.unit
-def test_plays_query_respects_period(authed_client):
+def test_frequent_query_respects_period(authed_client):
     _seed_plays()
     # 1-day window: neither track has 2 plays within it
-    resp = authed_client.post("/plays", data={"period": "1", "plays_minimum": "2", "period_minimum": "2"})
+    resp = authed_client.post("/plays/frequent", data={"period": "1", "plays_minimum": "2", "period_minimum": "2"})
     assert resp.status_code == 200
     assert "No plays found" in resp.text
 

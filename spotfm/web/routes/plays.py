@@ -1,12 +1,13 @@
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from spotfm import sqlite
 from spotfm.spotify import plays as plays_module
 from spotfm.web.jobs import JobStatus, create_job, get_latest_job, get_running_job, spawn_job
+from spotfm.web.pagination import PAGE_SIZE, page_window, pagination_base_url
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -43,13 +44,40 @@ def _plays_context(request: Request, config: dict, **extra):
 
 
 @router.get("/plays", response_class=HTMLResponse)
-async def plays_page(request: Request):
+async def plays_log_page(request: Request, window: str = "7", page: int = Query(default=1, ge=1)):
     config = request.app.state.config
-    return templates.TemplateResponse(request, "plays.html", context=_plays_context(request, config))
+    if window not in plays_module.FEED_WINDOWS:
+        window = plays_module.DEFAULT_FEED_WINDOW
+    feed = plays_module.play_feed(window=window, page=page, page_size=PAGE_SIZE)
+    pagination = {
+        "page": feed["page"],
+        "total_pages": feed["total_pages"],
+        "total": feed["total"],
+        "pages": page_window(feed["page"], feed["total_pages"]),
+    }
+    return templates.TemplateResponse(
+        request,
+        "plays.html",
+        context=_plays_context(
+            request,
+            config,
+            plays=feed["plays"],
+            pagination=pagination,
+            base_url=pagination_base_url(request),
+            window=window,
+            feed_windows=plays_module.FEED_WINDOWS,
+        ),
+    )
 
 
-@router.post("/plays", response_class=HTMLResponse)
-async def plays_query(request: Request):
+@router.get("/plays/frequent", response_class=HTMLResponse)
+async def plays_frequent_page(request: Request):
+    config = request.app.state.config
+    return templates.TemplateResponse(request, "plays_frequent.html", context=_plays_context(request, config))
+
+
+@router.post("/plays/frequent", response_class=HTMLResponse)
+async def plays_frequent_query(request: Request):
     config = request.app.state.config
     form = await request.form()
     filters = plays_module.resolve_filters(
@@ -65,7 +93,7 @@ async def plays_query(request: Request):
 
     return templates.TemplateResponse(
         request,
-        "plays.html",
+        "plays_frequent.html",
         context=_plays_context(
             request,
             config,

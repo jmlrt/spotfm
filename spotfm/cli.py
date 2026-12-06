@@ -40,6 +40,11 @@ def _format_play(play_dict):
     )
 
 
+def _format_feed_play(play):
+    """Format a play-feed row as 'played_at - artist - title - url'."""
+    return f"{play['played_at']} - {play['artist']} - {play['title']} - {play['url']}"
+
+
 def _print_duplicate_ids(duplicates):
     """Print duplicate-ID results as CSV rows to stdout: playlists,artists,track."""
     writer = csv.writer(sys.stdout, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
@@ -216,6 +221,15 @@ def spotify_cli(args, config):
             print(f"Stored {inserted} new plays.")
         case "recent-plays":
             recent_plays(args.period, args.plays_minimum, args.period_minimum, args.interactive, config)
+        case "plays-feed":
+            feed = spotify_plays.play_feed(window=args.window, page=args.page)
+            if not feed["plays"]:
+                print("No plays found.")
+            else:
+                for play in feed["plays"]:
+                    print(_format_feed_play(play))
+                window_label = "all time" if feed["window"] == "all" else f"last {feed['window']} days"
+                print(f"Page {feed['page']}/{feed['total_pages']} — {feed['total']} plays ({window_label})")
         case "import-history":
             if not args.file:
                 print("Error: import-history requires -f/--file (JSON file or export directory)")
@@ -274,6 +288,7 @@ def main():
             "update-liked",
             "sync-plays",
             "recent-plays",
+            "plays-feed",
             "import-history",
         ],
     )
@@ -317,6 +332,18 @@ def main():
         "--interactive",
         action="store_true",
         help="Open recent-plays results in $EDITOR (or vim) with deduplication",
+    )
+    spotify_parser.add_argument(
+        "--window",
+        default="7",
+        choices=["7", "30", "90", "all"],
+        help="Time window for plays-feed (default: 7)",
+    )
+    spotify_parser.add_argument(
+        "--page",
+        default=1,
+        type=_positive_int,
+        help="Page number for plays-feed (default: 1)",
     )
 
     args = parser.parse_args()

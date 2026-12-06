@@ -35,6 +35,12 @@ DEFAULT_PLAYS_MINIMUM = 2
 DEFAULT_PERIOD_MINIMUM = 2
 POLL_INTERVAL_SECONDS = 3600  # Hourly recurring poll in the web app
 
+# Raw play log (play_feed): selectable time windows in days ("all" = no cutoff)
+FEED_WINDOWS = {"7": 7, "30": 30, "90": 90, "all": None}
+DEFAULT_FEED_WINDOW = "7"
+# Kept in sync with spotfm.web.pagination.PAGE_SIZE; the web layer passes it explicitly
+FEED_PAGE_SIZE = 100
+
 
 def _iso_to_ms(played_at):
     """Convert a Spotify ISO 8601 timestamp ("2024-01-01T12:00:00.000Z") to ms since epoch."""
@@ -170,6 +176,61 @@ def recent_plays(
         }
         for track_id, name, artists, total_plays, period_plays in rows
     ]
+
+
+def play_feed(window=DEFAULT_FEED_WINDOW, page=1, page_size=FEED_PAGE_SIZE):
+    """Raw play log: stored plays newest-first, optionally limited to a recent window.
+
+    SQL-backed pagination (COUNT + LIMIT/OFFSET on the played_at_ms index) so the
+    full history (hundreds of thousands of rows) is never loaded into memory.
+    Shared by the web UI (/plays) and the CLI (plays-feed).
+
+    Args:
+        window: One of FEED_WINDOWS keys ("7", "30", "90", "all")
+        page: 1-based page number, clamped to the valid range
+        page_size: Plays per page
+
+    Returns:
+        Dict with plays (list of {artist, title, played_at, url}, newest first),
+        window, page (clamped), total_pages, total, page_size.
+    """
+    if window not in FEED_WINDOWS:
+        raise ValueError(f"Invalid window {window!r}: expected one of {sorted(FEED_WINDOWS)}")
+    days = FEED_WINDOWS[window]
+    where = ""
+    params: list = []
+    if days is not None:
+        cutoff_ms = int((datetime.now(UTC) - timedelta(days=days)).timestamp() * 1000)
+        where = "WHERE played_at_ms >= ?"
+        params.append(cutoff_ms)
+
+    total = sqlite.query_db_select(sqlite.DATABASE, f"SELECT COUNT(*) FROM plays {where}", tuple(params))[0][0]
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(page, total_pages))
+    offset = (page - 1) * page_size
+
+    rows = sqlite.query_db_select(
+        sqlite.DATABASE,
+        f"SELECT track_id, name, artists, played_at FROM plays {where}"
+        " ORDER BY played_at_ms DESC, track_id DESC LIMIT ? OFFSET ?",
+        (*params, page_size, offset),
+    )
+    return {
+        "plays": [
+            {
+                "artist": artists,
+                "title": name,
+                "played_at": played_at,
+                "url": f"https://open.spotify.com/track/{track_id}",
+            }
+            for track_id, name, artists, played_at in rows
+        ],
+        "window": window,
+        "page": page,
+        "total_pages": total_pages,
+        "total": total,
+        "page_size": page_size,
+    }
 
 
 def import_history(path):

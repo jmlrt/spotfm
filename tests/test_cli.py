@@ -37,6 +37,8 @@ def _run_spotify_command(monkeypatch, command, config, **arg_overrides):
         "plays_minimum": None,
         "period_minimum": None,
         "interactive": False,
+        "window": "7",
+        "page": 1,
     }
     arg_values.update(arg_overrides)
     cli.spotify_cli(SimpleNamespace(**arg_values), config)
@@ -264,6 +266,53 @@ def test_recent_plays_uses_config_defaults(monkeypatch, cli_config):
     _run_spotify_command(monkeypatch, "recent-plays", config)
 
     assert seen == {"period": 30, "plays_minimum": 4, "period_minimum": 3}
+
+
+@pytest.mark.unit
+def test_plays_feed_prints_rows_and_pagination(capsys, monkeypatch, cli_config):
+    """plays-feed must print 'played_at - artist - title - url' rows plus a page summary."""
+    from spotfm.spotify import plays as spotify_plays
+
+    seen = {}
+
+    def _fake_feed(window, page):
+        seen.update(window=window, page=page)
+        return {
+            "plays": [
+                {
+                    "played_at": "2026-03-14T10:00:00.000Z",
+                    "artist": "A",
+                    "title": "T",
+                    "url": "https://open.spotify.com/track/x",
+                }
+            ],
+            "window": window,
+            "page": page,
+            "total_pages": 4,
+            "total": 350,
+        }
+
+    monkeypatch.setattr(spotify_plays, "play_feed", _fake_feed)
+
+    _run_spotify_command(monkeypatch, "plays-feed", cli_config, window="30", page=2)
+
+    assert seen == {"window": "30", "page": 2}
+    out = capsys.readouterr().out
+    assert "2026-03-14T10:00:00.000Z - A - T - https://open.spotify.com/track/x" in out
+    assert "Page 2/4 — 350 plays (last 30 days)" in out
+
+
+@pytest.mark.unit
+def test_plays_feed_no_results(capsys, monkeypatch, cli_config):
+    from spotfm.spotify import plays as spotify_plays
+
+    monkeypatch.setattr(
+        spotify_plays,
+        "play_feed",
+        lambda window, page: {"plays": [], "window": window, "page": 1, "total_pages": 1, "total": 0},
+    )
+    _run_spotify_command(monkeypatch, "plays-feed", cli_config)
+    assert "No plays found." in capsys.readouterr().out
 
 
 @pytest.mark.unit

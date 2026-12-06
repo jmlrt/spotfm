@@ -1,76 +1,51 @@
 {% extends "base.html" %}
-{% block title %}spotfm — Recent Plays{% endblock %}
+{% block title %}spotfm — Play Log{% endblock %}
 {% block content %}
-<h2>Recent Plays</h2>
+<h2>Play Log</h2>
 
-{% if error %}
-<p style="color: red;"><strong>Error:</strong> {{ error }}</p>
-{% endif %}
+{% include "_plays_header.html" %}
 
-{% if state_info %}
-<p style="color: var(--pico-muted-color); font-size: 0.85rem">
-  {{ state_info.total_plays }} plays stored{% if state_info.newest_play %} — newest: {{ state_info.newest_play }}{% endif %}.
-  The web app syncs new plays hourly while it runs.
+<p>
+  Window:
+  {% for w in feed_windows %}
+    {% if w == "all" %}{% set label = "All time" %}{% else %}{% set label = w ~ " days" %}{% endif %}
+    {% if w == window %}<strong>{{ label }}</strong>{% else %}<a href="/plays?window={{ w }}">{{ label }}</a>{% endif %}
+    {% if not loop.last %} · {% endif %}
+  {% endfor %}
 </p>
-{% endif %}
 
-{% if sync_job %}
-<p style="color: var(--pico-muted-color); font-size: 0.85rem">
-  Last sync: <a href="/jobs/{{ sync_job.id }}">{{ sync_job.status }}</a>
-</p>
-{% endif %}
-
-<form method="post" action="/jobs/sync-plays" style="margin-bottom: 1rem">
-  <button type="submit">Sync plays now</button>
-</form>
-
-{% if state == "form" and not error %}
-<form method="post" action="/plays">
-  <div class="filter-grid">
-    <label>
-      Period (days)
-      <input type="number" name="period" value="{{ defaults.period }}" min="1">
-    </label>
-    <label>
-      Min plays (total)
-      <input type="number" name="plays_minimum" value="{{ defaults.plays_minimum }}" min="0">
-    </label>
-    <label>
-      Min plays (in period)
-      <input type="number" name="period_minimum" value="{{ defaults.period_minimum }}" min="0">
-    </label>
-  </div>
-  <button type="submit">Show plays</button>
-</form>
-
-{% elif state == "results" %}
-<p>{{ tracks|length }} tracks · {{ period }}-day window · <a href="/plays">Back to form</a></p>
-
-{% if tracks %}
-<table data-client-sort="plays">
+{% if plays %}
+<p>{{ pagination.total }} plays in window · page {{ pagination.page }}/{{ pagination.total_pages }}</p>
+{% include "_pagination.html" %}
+<table>
   <thead>
     <tr>
-      <th data-col="artist" style="cursor:pointer">Artist<span class="sort-ind"></span></th>
-      <th data-col="title" style="cursor:pointer">Track<span class="sort-ind"></span></th>
-      <th data-col="period" style="cursor:pointer">Last {{ period }}d<span class="sort-ind"> ↓</span></th>
-      <th data-col="total" style="cursor:pointer">Total<span class="sort-ind"></span></th>
-      <th></th>
+      <th>Played at</th>
+      <th>Artist</th>
+      <th>Track</th>
     </tr>
   </thead>
   <tbody>
-    {% for track in tracks %}
+    {% for play in plays %}
     <tr>
-      <td>{{ track.artist or "—" }}</td>
-      <td>{{ track.title }}</td>
-      <td>{{ track.period_plays }}</td>
-      <td>{{ track.total_plays }}</td>
-      <td>{% if track.url %}<a href="{{ track.url }}" target="_blank" rel="noopener">spotify ↗</a>{% endif %}</td>
+      <td><time datetime="{{ play.played_at }}">{{ play.played_at }}</time></td>
+      <td>{{ play.artist or "—" }}</td>
+      <td><a href="{{ play.url }}" target="_blank" rel="noopener">{{ play.title }}</a></td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
+{% include "_pagination.html" %}
+<script>
+// The DB stores UTC timestamps; render them in the browser's local timezone as YYYY-MM-DD hh:mm
+document.querySelectorAll("time[datetime]").forEach(function (el) {
+  var d = new Date(el.getAttribute("datetime"));
+  if (isNaN(d)) return;
+  var p = function (n) { return String(n).padStart(2, "0"); };
+  el.textContent = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+});
+</script>
 {% else %}
-<p>No plays found matching the configured thresholds.</p>
-{% endif %}
+<p>No plays in this window yet.</p>
 {% endif %}
 {% endblock %}

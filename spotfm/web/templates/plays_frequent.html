@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}spotfm — Repeated Tracks{% endblock %}
+{% block content %}
+<h2>Repeated Tracks</h2>
+
+{% include "_plays_header.html" %}
+
+{% if error %}
+<p style="color: red;"><strong>Error:</strong> {{ error }}</p>
+{% endif %}
+
+{% if state == "form" and not error %}
+<form method="post" action="/plays/frequent">
+  <div class="filter-grid">
+    <label>
+      Period (days)
+      <input type="number" name="period" value="{{ defaults.period }}" min="1">
+    </label>
+    <label>
+      Min plays (total)
+      <input type="number" name="plays_minimum" value="{{ defaults.plays_minimum }}" min="0">
+    </label>
+    <label>
+      Min plays (in period)
+      <input type="number" name="period_minimum" value="{{ defaults.period_minimum }}" min="0">
+    </label>
+  </div>
+  <button type="submit">Show plays</button>
+</form>
+
+{% elif state == "results" %}
+<p>{{ tracks|length }} tracks · {{ period }}-day window · <a href="/plays/frequent">Back to form</a></p>
+
+{% if tracks %}
+<table data-client-sort="plays">
+  <thead>
+    <tr>
+      <th data-col="artist" style="cursor:pointer">Artist<span class="sort-ind"></span></th>
+      <th data-col="title" style="cursor:pointer">Track<span class="sort-ind"></span></th>
+      <th data-col="period" style="cursor:pointer">Last {{ period }}d<span class="sort-ind"> ↓</span></th>
+      <th data-col="total" style="cursor:pointer">Total<span class="sort-ind"></span></th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for track in tracks %}
+    <tr>
+      <td>{{ track.artist or "—" }}</td>
+      <td>{{ track.title }}</td>
+      <td>{{ track.period_plays }}</td>
+      <td>{{ track.total_plays }}</td>
+      <td>{% if track.url %}<a href="{{ track.url }}" target="_blank" rel="noopener">spotify ↗</a>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No plays found matching the configured thresholds.</p>
+{% endif %}
+{% endif %}
+{% endblock %}
