@@ -410,3 +410,25 @@ class TestArtistEdgeCases:
         artist.update_from_api(mock_spotify_client)
 
         assert artist.name == "Ünïcode Tëst"
+
+
+@pytest.mark.unit
+class TestParameterizedQueries:
+    """Regression tests for issue #65: values must be bound as parameters, never interpolated into SQL."""
+
+    def test_sync_and_update_from_db_with_quotes(self, temp_database, temp_cache_dir, monkeypatch):
+        """Artist id/name with quotes round-trips through sync_to_db and update_from_db."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        artist = Artist("artist'1")
+        artist.name = "It's an Artist"
+        artist.updated = "2024-01-01"
+        artist.genres = ["rock", "pop"]
+
+        artist.sync_to_db()
+
+        loaded = Artist("artist'1")
+        assert loaded.update_from_db() is True
+        assert loaded.name == "It's an Artist"
+        assert sorted(loaded.genres) == ["pop", "rock"]

@@ -120,13 +120,14 @@ class Playlist:
                 # New schema with snapshot_id
                 result = sqlite.select_db(
                     sqlite.DATABASE,
-                    f"SELECT name, owner, updated_at, snapshot_id FROM playlists WHERE id == '{self.id}'",
+                    "SELECT name, owner, updated_at, snapshot_id FROM playlists WHERE id == ?",
+                    (self.id,),
                 ).fetchone()
                 self.name, self.owner, self.updated, self.snapshot_id = result
             else:
                 # Old schema without snapshot_id
                 result = sqlite.select_db(
-                    sqlite.DATABASE, f"SELECT name, owner, updated_at FROM playlists WHERE id == '{self.id}'"
+                    sqlite.DATABASE, "SELECT name, owner, updated_at FROM playlists WHERE id == ?", (self.id,)
                 ).fetchone()
                 self.name, self.owner, self.updated = result
                 self.snapshot_id = None
@@ -134,7 +135,7 @@ class Playlist:
             logging.debug("Playlist ID %s not found in database", self.id)
             return False
         results = sqlite.select_db(
-            sqlite.DATABASE, f"SELECT track_id, added_at FROM playlists_tracks WHERE playlist_id == '{self.id}'"
+            sqlite.DATABASE, "SELECT track_id, added_at FROM playlists_tracks WHERE playlist_id == ?", (self.id,)
         ).fetchall()
         self.raw_tracks = [(col[0], col[1]) for col in results]
         self.tracks = None  # Invalidate stale hydrated tracks to keep state consistent with raw_tracks
@@ -153,7 +154,7 @@ class Playlist:
         if not self.snapshot_id and _check_snapshot_id_column():
             try:
                 result = sqlite.select_db(
-                    sqlite.DATABASE, f"SELECT snapshot_id FROM playlists WHERE id == '{self.id}'"
+                    sqlite.DATABASE, "SELECT snapshot_id FROM playlists WHERE id == ?", (self.id,)
                 ).fetchone()
                 if result:
                     self.snapshot_id = result[0]
@@ -169,7 +170,8 @@ class Playlist:
                 # update_from_db() was not called — fetch track IDs from DB
                 results = sqlite.select_db(
                     sqlite.DATABASE,
-                    f"SELECT track_id, added_at FROM playlists_tracks WHERE playlist_id == '{self.id}'",
+                    "SELECT track_id, added_at FROM playlists_tracks WHERE playlist_id == ?",
+                    (self.id,),
                 ).fetchall()
                 self.raw_tracks = [(col[0], col[1]) for col in results]
             if self.tracks is None:
@@ -202,44 +204,47 @@ class Playlist:
 
     def sync_to_db(self, client):
         logging.info("Syncing playlist %s - %s to database", self.id, self.name)
-        queries = []
+        statements = []
 
         has_snapshot_id = _check_snapshot_id_column()
 
         # Update or insert playlist metadata with explicit column names for schema stability
         if has_snapshot_id:
-            # New schema with snapshot_id - escape single quotes for SQL safety
-            if self.snapshot_id:
-                escaped = self.snapshot_id.replace("'", "''")
-                snapshot_id_val = f"'{escaped}'"
-            else:
-                snapshot_id_val = "NULL"
-            queries.append(
-                f"INSERT OR REPLACE INTO playlists (id, name, owner, updated_at, snapshot_id) VALUES ('{self.id}', '{self.name}', '{self.owner}', '{self.updated}', {snapshot_id_val})"
+            # New schema with snapshot_id (None is bound as NULL by the parameter)
+            statements.append(
+                (
+                    "INSERT OR REPLACE INTO playlists (id, name, owner, updated_at, snapshot_id) VALUES (?, ?, ?, ?, ?)",
+                    (self.id, self.name, self.owner, self.updated, self.snapshot_id),
+                )
             )
         else:
             # Old schema without snapshot_id
-            queries.append(
-                f"INSERT OR REPLACE INTO playlists (id, name, owner, updated_at) VALUES ('{self.id}', '{self.name}', '{self.owner}', '{self.updated}')"
+            statements.append(
+                (
+                    "INSERT OR REPLACE INTO playlists (id, name, owner, updated_at) VALUES (?, ?, ?, ?)",
+                    (self.id, self.name, self.owner, self.updated),
+                )
             )
 
         if self.snapshot_unchanged:
             # Playlist content didn't change — only update metadata, skip track re-sync
             logging.info("Playlist %s - %s snapshot unchanged, skipping track sync", self.id, self.name)
-            sqlite.query_db(sqlite.DATABASE, queries)
+            sqlite.execute_statements(sqlite.DATABASE, statements)
             return
 
         # Delete all existing tracks for this playlist to handle removed tracks
-        queries.append(f"DELETE FROM playlists_tracks WHERE playlist_id = '{self.id}'")
+        statements.append(("DELETE FROM playlists_tracks WHERE playlist_id = ?", (self.id,)))
         # Sync all unique tracks first
         for track in self.tracks:
             track.sync_to_db(client)
         # Insert tracks using raw_tracks to preserve duplicates and added_at dates
         # Use INSERT OR IGNORE in case playlist has same track multiple times
         for track_id, added_at in self.raw_tracks:
-            queries.append(f"INSERT OR IGNORE INTO playlists_tracks VALUES ('{self.id}', '{track_id}', '{added_at}')")
-        logging.debug(queries)
-        sqlite.query_db(sqlite.DATABASE, queries)
+            statements.append(
+                ("INSERT OR IGNORE INTO playlists_tracks VALUES (?, ?, ?)", (self.id, track_id, added_at))
+            )
+        logging.debug(statements)
+        sqlite.execute_statements(sqlite.DATABASE, statements)
 
     def get_playlist_genres(self):
         genres = []

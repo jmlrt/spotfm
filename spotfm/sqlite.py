@@ -303,6 +303,23 @@ def query_db(database, queries, script=False, results=False):
         return query_results
 
 
+def execute_statements(database, statements):
+    """Execute a list of (query, params) pairs in one go, then commit.
+
+    Preferred over building query strings with interpolated values: values stay
+    data, never SQL syntax.
+
+    Args:
+        database: Path to SQLite database
+        statements: Iterable of (query, params) pairs; query uses ? placeholders
+    """
+    con = get_db_connection(database)
+    cur = con.cursor()
+    for query, params in statements:
+        cur.execute(query, params if params else ())
+    con.commit()
+
+
 def execute_many(database, query, params_list):
     """Execute a parameterized statement with many parameter sets, then commit.
 

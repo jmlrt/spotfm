@@ -1041,3 +1041,112 @@ class TestTrackLifecycleTracking:
         assert track.name == "Old Track"
         # Note: The graceful fallback in update_from_db sets default values
         # We're not testing the specific default behavior, just that it doesn't crash
+
+
+@pytest.mark.unit
+class TestParameterizedQueries:
+    """Regression tests for issue #65: values must be bound as parameters, never interpolated into SQL."""
+
+    def test_sync_to_db_with_quotes_in_values(self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client):
+        """A track id/name containing quotes is stored verbatim (previously broke or injected SQL)."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        track = Track("track'1")
+        track.name = "It's a Test"
+        track.album_id = "album'1"
+        track.updated = "2024-01-01"
+        track.artists = []
+
+        track.sync_to_db(mock_spotify_client)
+
+        conn = sqlite3.connect(temp_database)
+        cursor = conn.cursor()
+        row = cursor.execute("SELECT id, name FROM tracks WHERE id = ?", ("track'1",)).fetchone()
+        album_track = cursor.execute(
+            "SELECT album_id, track_id FROM albums_tracks WHERE track_id = ?", ("track'1",)
+        ).fetchone()
+        conn.close()
+
+        assert row == ("track'1", "It's a Test")
+        assert album_track == ("album'1", "track'1")
+
+    def test_update_from_db_with_quote_in_id(self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client):
+        """update_from_db reads back a row whose id contains a quote."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        conn = sqlite3.connect(temp_database)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO tracks VALUES (?, ?, ?, ?, ?)",
+            ("track'1", "Quote Track", "2024-01-01", "2024-01-01", "2024-01-01"),
+        )
+        cursor.execute("INSERT INTO albums VALUES (?, ?, ?, ?)", ("album1", "Test Album", "2024-01-01", "2024-01-01"))
+        cursor.execute("INSERT INTO albums_tracks VALUES (?, ?)", ("album1", "track'1"))
+        cursor.execute("INSERT INTO artists VALUES (?, ?, ?)", ("artist1", "Test Artist", "2024-01-01"))
+        cursor.execute("INSERT INTO tracks_artists VALUES (?, ?)", ("track'1", "artist1"))
+        conn.commit()
+        conn.close()
+
+        track = Track("track'1")
+        result = track.update_from_db(mock_spotify_client)
+
+        assert result is True
+        assert track.name == "Quote Track"
+        assert track.album_id == "album1"
+        assert track.artists_id == ["artist1"]
+
+    def test_is_orphaned_with_quote_in_id(self, temp_database, monkeypatch):
+        """is_orphaned works for a track id containing a quote."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+
+        track = Track("track'1")
+        assert track.is_orphaned() is True
+
+        conn = sqlite3.connect(temp_database)
+        conn.execute(
+            "INSERT INTO tracks (id, name, updated_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
+            ("track'1", "T", "2024-01-01", "2024-01-01", "2024-01-01"),
+        )
+        conn.execute("INSERT INTO playlists_tracks VALUES (?, ?, ?)", ("pl1", "track'1", "2024-01-01"))
+        conn.commit()
+        conn.close()
+
+        assert track.is_orphaned() is False
+
+    def test_sync_to_db_preserves_liked_state(self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client):
+        """COALESCE preservation of liked/liked_at still works with parameterized statements."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        # Trigger schema migration so the liked/liked_at columns exist
+        sqlite.get_db_connection(temp_database)
+
+        conn = sqlite3.connect(temp_database)
+        conn.execute(
+            "INSERT INTO tracks (id, name, updated_at, liked, liked_at) VALUES (?, ?, ?, 1, ?)",
+            ("track1", "Liked Track", "2024-01-01", "2024-02-02"),
+        )
+        conn.commit()
+        conn.close()
+
+        track = Track("track1")
+        track.name = "Liked Track"
+        track.album_id = "album1"
+        track.updated = "2024-03-03"
+        track.artists = []
+
+        track.sync_to_db(mock_spotify_client)
+
+        conn = sqlite3.connect(temp_database)
+        row = conn.execute("SELECT liked, liked_at, created_at FROM tracks WHERE id = ?", ("track1",)).fetchone()
+        conn.close()
+
+        assert row[0] == 1
+        assert row[1] == "2024-02-02"
+        assert row[2] is not None  # created_at preserved from the original insert
