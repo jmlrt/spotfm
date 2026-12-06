@@ -117,3 +117,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 ### Domain docs
 
 Single-context layout: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Reviewing diffs
+
+When reviewing a diff or PR comments, verify claimed hard violations with the repo toolchain before calling them blocking. See `docs/agents/code-review.md`.
