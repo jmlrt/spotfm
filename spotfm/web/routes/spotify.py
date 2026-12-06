@@ -211,7 +211,7 @@ async def duplicates_names_results(
 
     result = list(job.result)
     sort_dir = dir if dir in ("asc", "desc") else "desc"
-    valid_sorts = {"track1", "artists1", "track2", "artists2", "score"}
+    valid_sorts = {"track1", "artists1", "track2", "artists2", "score", "category"}
     sort_key = sort if sort in valid_sorts else "score"
     if sort_key == "score":
         result.sort(key=lambda r: r.get("score") or 0, reverse=(sort_dir == "desc"))
