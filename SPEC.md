@@ -558,7 +558,19 @@ spfm spotify import-history -f ~/Downloads/my_spotify_data   # directory of JSON
 ```
 
 - Requires the extended format (entries with `spotify_track_uri` + `ts`); podcasts and legacy entries are skipped
-- Deduped against existing plays by primary key
+- Deduped against existing plays by primary key, plus a whole-second overlap check so a listen already polled at ms precision is not counted twice
+
+#### `plays-feed`
+**Purpose**: Raw play log, newest first, from the local `plays` table (no API calls)
+
+- `--window`: `7`, `30`, `90`, or `all` (default: 7); `--page`: 1-based page number (default: 1)
+- SQL-backed LIMIT/OFFSET pagination (100 per page) so the full history is never loaded into memory
+
+### Play History Web Pages
+
+- `/plays`: raw play log — time-window selector (7/30/90/all days, default 7), paginated 100/page, timestamps displayed in the browser's timezone
+- `/plays/frequent`: the threshold view (tracks played at least N times, equivalent to `recent-plays`), with the same filters as the CLI command
+- Both share the core `play_feed()` / `recent_plays()` queries in `spotfm/spotify/plays.py`; a "Sync plays now" button starts a `sync-plays` job (also polled hourly automatically while the app runs)
 
 ---
 

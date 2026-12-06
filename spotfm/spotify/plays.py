@@ -95,16 +95,29 @@ def _drop_same_second_duplicates(rows):
     if not rows:
         return rows
     con = sqlite.get_db_connection(sqlite.DATABASE)
-    kept = []
-    for track_id, played_at, played_at_ms, name, artists in rows:
-        floor_ms = (played_at_ms // 1000) * 1000
-        existing = con.execute(
-            "SELECT 1 FROM plays WHERE track_id = ? AND played_at_ms >= ? AND played_at_ms < ? LIMIT 1",
-            (track_id, floor_ms, floor_ms + 1000),
-        ).fetchone()
-        if existing is None:
-            kept.append((track_id, played_at, played_at_ms, name, artists))
-    return kept
+    cur = con.cursor()
+    # One set-based existence check for the whole batch: a per-row query would run
+    # once per imported row (hundreds of thousands on a full history import).
+    # The PK index on (track_id, played_at_ms) serves each candidate's range lookup.
+    # Temp tables live on the thread-local connection, so concurrent jobs never clash.
+    cur.execute("DROP TABLE IF EXISTS temp.dedupe_candidates")
+    cur.execute("CREATE TEMP TABLE dedupe_candidates (track_id TEXT NOT NULL, second_floor_ms INTEGER NOT NULL)")
+    cur.executemany(
+        "INSERT INTO dedupe_candidates (track_id, second_floor_ms) VALUES (?, ?)",
+        [(track_id, (played_at_ms // 1000) * 1000) for track_id, _, played_at_ms, _, _ in rows],
+    )
+    existing = {
+        (track_id, floor_ms)
+        for track_id, floor_ms in cur.execute(
+            "SELECT DISTINCT c.track_id, c.second_floor_ms"
+            " FROM dedupe_candidates c"
+            " JOIN plays p ON p.track_id = c.track_id"
+            " AND p.played_at_ms >= c.second_floor_ms AND p.played_at_ms < c.second_floor_ms + 1000"
+        )
+    }
+    cur.execute("DROP TABLE IF EXISTS temp.dedupe_candidates")
+    con.commit()
+    return [row for row in rows if (row[0], (row[2] // 1000) * 1000) not in existing]
 
 
 def sync_plays(client):
