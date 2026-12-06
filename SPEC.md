@@ -672,7 +672,13 @@ playlist_name = sanitize_string(user_input)  # Removes single quotes
 - Individual endpoints required (batch endpoints removed Feb 2026)
 - Parallel execution doesn't increase API load, just hides network latency
 - Proactive sleep prevents 429 Too Many Requests errors
-- No retries configured (client uses retries=0); sleep is the primary strategy
+- No retries configured (client uses retries=0); sleep is the primary strategy. The client
+  injects a `requests.Session` with `Retry(total=0, status=0, raise_on_status=False,
+  status_forcelist=())` so 429/5xx responses surface as real `SpotifyException`s with
+  headers (Retry-After) intact — spotipy's own adapter would turn them into synthetic
+  header-less errors. This invariant is pinned by `tests/test_client.py`; explicit 429
+  backoff lives in `spotfm/spotify/misc.py` (`_call_with_429_backoff`). See issue #82 for
+  extending backoff beyond liked-sync.
 
 **Do not remove** rate-limiting sleep without understanding impact.
 
