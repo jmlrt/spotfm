@@ -160,6 +160,24 @@ def test_job_status_found(authed_client, monkeypatch):
 
 
 @pytest.mark.unit
+def test_job_status_log_auto_scrolls_to_tail(authed_client):
+    """The job log <pre> must be pinned to the latest line: the template marks it
+    with a job-log class and emits a script that scrolls it to the bottom (runs on
+    load and re-runs on every htmx swap while the job is running)."""
+    from spotfm.web.jobs import JobStatus, create_job
+
+    job = create_job("test-job")
+    job.status = JobStatus.RUNNING
+    job.progress = ["line 1", "line 2", "line 3"]
+
+    resp = authed_client.get(f"/jobs/{job.id}", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    assert "job-log" in resp.text
+    assert "scrollTop" in resp.text
+    assert "scrollHeight" in resp.text
+
+
+@pytest.mark.unit
 def test_track_counts_default_path_used_when_unset(authed_client, tmp_path, monkeypatch):
     """Without track_counts_log, the page must read the same default path the update
     job writes to (utils.WORK_DIR / "track-counts.csv"), not report it unconfigured."""

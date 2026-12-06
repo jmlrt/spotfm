@@ -14,7 +14,15 @@
     {% endif %}
   </p>
   {% if job.progress %}
-  <pre style="max-height: 200px; overflow-y: auto; font-size: 0.8rem">{{ job.progress | join('\n') }}</pre>
+  <pre class="job-log" style="max-height: 200px; overflow-y: auto; font-size: 0.8rem">{{ job.progress | join('\n') }}</pre>
+  <script>
+    // Pin the log to the latest line. This script lives inside the htmx-swapped
+    // fragment, so it re-runs on every poll while the job is pending/running,
+    // and once on initial page load via job_page.html.
+    document.querySelectorAll('pre.job-log').forEach(function (el) {
+      el.scrollTop = el.scrollHeight;
+    });
+  </script>
   {% endif %}
   {% if job.status.value == "done" and job.name == "dupe-names" %}
     {% if job.result %}
