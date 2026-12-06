@@ -102,9 +102,12 @@ def _call_with_429_backoff(fn, *args, **kwargs):
                 except TypeError, ValueError:
                     retry_after = 0
             delay = retry_after + LIKED_429_BACKOFF_MARGIN
+            # Lazy fallback: getattr's default is evaluated eagerly, and repr()
+            # of a partially hydrated Track can itself raise — never render it
+            fn_name = getattr(fn, "__name__", None) or type(fn).__name__
             logging.warning(
                 "Rate limited (429) on %s; retrying in %.1fs (attempt %d/%d)",
-                getattr(fn, "__name__", repr(fn)),
+                fn_name,
                 delay,
                 attempt + 1,
                 LIKED_429_MAX_ATTEMPTS,

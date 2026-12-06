@@ -784,3 +784,24 @@ class TestLiked429Backoff:
         assert exc_info.value.http_status == 500
         assert attempts["n"] == 1
         assert sleeps == []
+
+    def test_429_log_name_survives_unrenderable_callable(self, monkeypatch):
+        """The backoff log line must not repr() a partially hydrated object.
+
+        getattr(fn, "__name__", repr(fn)) evaluates repr(fn) eagerly; a bound
+        method of a partially hydrated Track can raise in __repr__. The helper
+        must fall back to the type name instead.
+        """
+
+        class Unrenderable:
+            def __call__(self, *args, **kwargs):
+                raise SpotifyException(429, -1, "rate limited", headers={"Retry-After": "0"})
+
+            def __repr__(self):
+                raise TypeError("partially hydrated")
+
+        sleeps = []
+        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
+        with pytest.raises(SpotifyException):
+            misc._call_with_429_backoff(Unrenderable())
+        assert len(sleeps) == misc.LIKED_429_MAX_ATTEMPTS - 1

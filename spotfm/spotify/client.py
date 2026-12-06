@@ -1,8 +1,10 @@
 import logging
 import sys
 
+import requests
 import spotipy
 from spotipy.oauth2 import CacheFileHandler, SpotifyOAuth
+from urllib3.util.retry import Retry
 
 from spotfm import sqlite
 from spotfm.spotify.constants import REDIRECT_URI, SCOPE, TOKEN_CACHE_FILE
@@ -14,17 +16,32 @@ from spotfm.spotify.playlist import Playlist
 #    (https://docs.python.org/3/library/sqlite3.html#sqlite3-placeholders)
 
 
+def _no_retry_session():
+    """Requests session whose adapter never auto-retries and never raises MaxRetryError.
+
+    spotipy's own Retry leaves raise_on_status=True with status_forcelist
+    (429, 500, 502, 503, 504): even with retries=0/status_retries=0, a 429/5xx
+    response is "retried" once and then surfaces as a synthetic MaxRetryError,
+    which spotipy converts to SpotifyException(429) WITHOUT the response
+    headers — losing Retry-After. With raise_on_status=False and an empty
+    status_forcelist, error responses pass through untouched and spotipy's
+    raise_for_status() produces the real SpotifyException with status and
+    headers attached. Rate limiting is done via sleep() and explicit 429
+    backoff instead.
+    """
+    session = requests.Session()
+    retry = Retry(total=0, status=0, raise_on_status=False, status_forcelist=())
+    adapter = requests.adapters.HTTPAdapter(max_retries=retry)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
 class Client:
     def __init__(self, client_id, client_secret, redirect_uri=REDIRECT_URI, scope=SCOPE):
         handler = CacheFileHandler(cache_path=TOKEN_CACHE_FILE)
         self.client = spotipy.Spotify(
-            # retries=0 alone does NOT disable spotipy's auto-retry: it only zeroes
-            # urllib3's `total` counter, which urllib3 treats as unlimited (falsy
-            # counters are ignored), while `status_retries` still defaults to 3 on
-            # 429/5xx. status_retries=0 is required for a real no-auto-retry client;
-            # rate limiting is done via sleep() and explicit 429 backoff instead.
-            retries=0,
-            status_retries=0,
+            requests_session=_no_retry_session(),
             auth_manager=SpotifyOAuth(
                 client_id=client_id,
                 client_secret=client_secret,
