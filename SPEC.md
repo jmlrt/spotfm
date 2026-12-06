@@ -621,12 +621,12 @@ spfm spotify import-history -f ~/Downloads/my_spotify_data   # directory of JSON
 
 ### 4. String Sanitization for SQL Safety
 
-**Decision**: Remove single quotes from all user-facing strings before SQL interpolation
+**Decision**: All SQL uses parameterized statements (`?` placeholders); values are bound, never interpolated. `utils.sanitize_string()` still strips single quotes from user-facing strings as defense-in-depth.
 
 **Rationale**:
-- Using f-strings in SQL (TODO: migrate to parameterized)
-- Need defense-in-depth until parameterized queries implemented
-- Sanitize at CLI boundary
+- F-string SQL fully migrated to parameterized queries (#65): `sqlite.select_db()`/`query_db_select()` with params, `sqlite.execute_statements()` for multi-statement writes, `sqlite.execute_many()` for batched writes
+- Only structural SQL (e.g. `?`-placeholder lists for IN clauses) is built with f-strings; values always go through parameters
+- Sanitize at CLI boundary as defense-in-depth
 
 **Example**:
 ```python

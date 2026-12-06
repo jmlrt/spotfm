@@ -77,13 +77,12 @@ def create_app(config_file=None):
 
         # Track universe mirrors count-tracks: playlist members + liked tracks
         # (pure negative-cache orphans excluded)
-        union_tracks = "SELECT track_id FROM playlists_tracks UNION SELECT id FROM tracks WHERE liked = 1"
         queries = {
-            "tracks": f"SELECT COUNT(*) FROM ({union_tracks})",
+            "tracks": "SELECT COUNT(*) FROM (SELECT track_id FROM playlists_tracks UNION SELECT id FROM tracks WHERE liked = 1)",
             "liked": "SELECT COUNT(*) FROM tracks WHERE liked = 1",
             "playlists": "SELECT COUNT(*) FROM playlists",
-            "artists": f"SELECT COUNT(DISTINCT ta.artist_id) FROM tracks_artists ta WHERE ta.track_id IN ({union_tracks})",
-            "albums": f"SELECT COUNT(DISTINCT at.album_id) FROM albums_tracks at WHERE at.track_id IN ({union_tracks})",
+            "artists": "SELECT COUNT(DISTINCT ta.artist_id) FROM tracks_artists ta WHERE ta.track_id IN (SELECT track_id FROM playlists_tracks UNION SELECT id FROM tracks WHERE liked = 1)",
+            "albums": "SELECT COUNT(DISTINCT at.album_id) FROM albums_tracks at WHERE at.track_id IN (SELECT track_id FROM playlists_tracks UNION SELECT id FROM tracks WHERE liked = 1)",
         }
         counts = {}
         for key, query in queries.items():
