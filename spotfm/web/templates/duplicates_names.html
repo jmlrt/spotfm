@@ -16,6 +16,7 @@
       <th><a href="{{ sort_url('artists2') }}">Artists 2{{ ind('artists2') }}</a></th>
       <th>Playlists 2</th>
       <th><a href="{{ sort_url('score') }}">Score{{ ind('score') }}</a></th>
+      <th><a href="{{ sort_url('category') }}">Category{{ ind('category') }}</a></th>
     </tr>
   </thead>
   <tbody>
@@ -28,6 +29,7 @@
       <td>{{ d.artists2 or "—" }}</td>
       <td>{{ d.playlists2 or "—" }}</td>
       <td>{{ "%.0f"|format(d.score) }}%</td>
+      <td><span class="dupe-cat dupe-cat-{{ (d.category or 'unknown')|lower }}">{{ d.category or "—" }}</span></td>
     </tr>
     {% endfor %}
   </tbody>

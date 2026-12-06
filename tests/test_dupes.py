@@ -575,3 +575,136 @@ class TestFindDuplicateNames:
 
         # Should exclude the pair because they appear in the exact same playlists
         assert len(duplicates) == 0
+
+
+@pytest.fixture
+def category_db(temp_database, monkeypatch):
+    """DB with tracks carrying duration_ms, for dupe category tests."""
+    monkeypatch.setattr(utils, "DATABASE", temp_database)
+
+    queries = [
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c1', 'Test Song', '2024-01-01', 200000)",
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c2', 'Test Song - Remastered', '2024-01-01', 205000)",
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c3', 'Second Song', '2024-01-01', 200000)",
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c4', 'Second Song - Remix', '2024-01-01', 195000)",
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c5', 'Shared Title Song', '2024-01-01', 180000)",
+        "INSERT INTO tracks (id, name, updated_at, duration_ms) VALUES ('c6', 'Shared Title Song', '2024-01-01', 182000)",
+        "INSERT INTO artists (id, name, updated_at) VALUES ('a1', 'Artist One', '2024-01-01')",
+        "INSERT INTO artists (id, name, updated_at) VALUES ('a2', 'Artist Two', '2024-01-01')",
+        "INSERT INTO playlists (id, name, owner, updated_at) VALUES ('p1', 'Playlist One', 'u1', '2024-01-01')",
+        "INSERT INTO playlists (id, name, owner, updated_at) VALUES ('p2', 'Playlist Two', 'u1', '2024-01-01')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c1', 'a1')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c2', 'a1')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c3', 'a1')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c4', 'a1')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c5', 'a1')",
+        "INSERT INTO tracks_artists (track_id, artist_id) VALUES ('c6', 'a2')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p1', 'c1', '2024-01-01T00:00:00Z')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p2', 'c2', '2024-01-01T00:00:00Z')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p1', 'c3', '2024-01-01T00:00:00Z')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p2', 'c4', '2024-01-01T00:00:00Z')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p1', 'c5', '2024-01-01T00:00:00Z')",
+        "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('p2', 'c6', '2024-01-01T00:00:00Z')",
+    ]
+    sqlite.query_db(temp_database, queries)
+
+    return temp_database
+
+
+@pytest.mark.unit
+class TestCategorizeDupePair:
+    """Tests for categorize_dupe_pair classification."""
+
+    def test_matching_duration_is_safe(self):
+        """Same track, different encoding: durations within 90% -> SAFE."""
+        result = dupes.categorize_dupe_pair(
+            "Test Song", "Artist One", 200000, "Test Song - Remastered", "Artist One", 210000
+        )
+        assert result == "SAFE"
+
+    def test_duration_boundary_90_percent_is_safe(self):
+        """Exactly 90% duration ratio still counts as a match."""
+        result = dupes.categorize_dupe_pair("Song", "A", 200000, "Song", "A", 222222)
+        assert result == "SAFE"
+
+    def test_duration_just_below_90_is_questionable(self):
+        result = dupes.categorize_dupe_pair("Song", "A", 200000, "Song", "A", 222223)
+        assert result == "QUESTIONABLE"
+
+    def test_duration_mismatch_is_questionable(self):
+        """Different lengths -> different version (e.g. studio vs live)."""
+        result = dupes.categorize_dupe_pair("Song", "A", 200000, "Song (Live)", "A", 150000)
+        assert result == "QUESTIONABLE"
+
+    def test_remix_marker_is_questionable_even_at_same_duration(self):
+        result = dupes.categorize_dupe_pair("Song", "A", 200000, "Song - Remix", "A", 200000)
+        assert result == "QUESTIONABLE"
+
+    def test_sequel_part_number_is_not_a_dupe(self):
+        result = dupes.categorize_dupe_pair("Epic Journey", "A", 200000, "Epic Journey Pt. 2", "A", 200000)
+        assert result == "NOT_A_DUPE"
+
+    def test_sequel_roman_numeral_is_not_a_dupe(self):
+        result = dupes.categorize_dupe_pair("Epic Journey", "A", None, "Epic Journey II", "A", None)
+        assert result == "NOT_A_DUPE"
+
+    def test_version_number_is_not_a_dupe(self):
+        result = dupes.categorize_dupe_pair("Song Name Here", "A", None, "Song Name Here 2.0", "A", None)
+        assert result == "NOT_A_DUPE"
+
+    def test_medley_is_not_a_dupe(self):
+        result = dupes.categorize_dupe_pair("Greatest Hits", "A", None, "Greatest Hits Medley", "A", None)
+        assert result == "NOT_A_DUPE"
+
+    def test_disjoint_artists_is_not_a_dupe(self):
+        """Same title by unrelated artists is not a duplicate."""
+        result = dupes.categorize_dupe_pair(
+            "Same Title Song", "Artist One", 200000, "Same Title Song", "Artist Two", 200000
+        )
+        assert result == "NOT_A_DUPE"
+
+    def test_shared_artist_token_is_not_disjoint(self):
+        result = dupes.categorize_dupe_pair("Song", "Artist One, Artist Two", 200000, "Song", "Artist One", 200000)
+        assert result == "SAFE"
+
+    def test_version_marker_without_duration_is_questionable(self):
+        result = dupes.categorize_dupe_pair("Song", "A", None, "Song - Version 2", "A", None)
+        assert result == "QUESTIONABLE"
+
+    def test_live_marker_without_duration_is_questionable(self):
+        result = dupes.categorize_dupe_pair("Song", "A", None, "Song (Live)", "A", None)
+        assert result == "QUESTIONABLE"
+
+    def test_identical_names_without_duration_is_safe(self):
+        result = dupes.categorize_dupe_pair("Song", "A", None, "Song", "A", None)
+        assert result == "SAFE"
+
+    def test_one_duration_missing_falls_back_to_names(self):
+        result = dupes.categorize_dupe_pair("Song", "A", 200000, "Song", "A", None)
+        assert result == "SAFE"
+
+
+@pytest.mark.unit
+class TestDupeCategories:
+    """Integration tests: category flows from DB duration_ms through find_duplicate_names."""
+
+    def test_candidates_include_duration_ms(self, category_db, monkeypatch):
+        monkeypatch.setattr(utils, "DATABASE", category_db)
+        candidates = {c["id"]: c for c in dupes.get_fuzzy_match_candidates()}
+        assert candidates["c1"]["duration_ms"] == 200000
+        assert candidates["c2"]["duration_ms"] == 205000
+
+    def test_find_duplicate_names_includes_category(self, category_db, monkeypatch):
+        monkeypatch.setattr(utils, "DATABASE", category_db)
+        pairs = dupes.find_duplicate_names(threshold=90)
+        assert pairs, "expected fuzzy pairs in category_db"
+        for pair in pairs:
+            assert pair["category"] in ("SAFE", "QUESTIONABLE", "NOT_A_DUPE")
+
+        by_pair = {(p["track1"], p["track2"]): p["category"] for p in pairs}
+        # Same track, remaster within 90% duration -> SAFE
+        assert by_pair[("Test Song", "Test Song - Remastered")] == "SAFE"
+        # Remix marker -> QUESTIONABLE even though durations are close
+        assert by_pair[("Second Song", "Second Song - Remix")] == "QUESTIONABLE"
+        # Same title, disjoint artists -> NOT_A_DUPE
+        assert by_pair[("Shared Title Song", "Shared Title Song")] == "NOT_A_DUPE"

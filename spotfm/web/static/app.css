@@ -106,3 +106,16 @@ th a:hover { text-decoration: underline; }
 .pagination-nav .pagination-info { margin-left: 0.4rem; color: var(--pico-muted-color); }
 
 nav a { white-space: nowrap; }
+
+/* ── Dupe category badges ── */
+.dupe-cat {
+  padding: 0.05rem 0.4rem;
+  border-radius: 0.25rem;
+  font-size: 0.85em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dupe-cat-safe { background: #2e7d32; color: #fff; }
+.dupe-cat-questionable { background: #f9a825; color: #000; }
+.dupe-cat-not_a_dupe { background: #c62828; color: #fff; }
+.dupe-cat-unknown { background: #9e9e9e; color: #fff; }
