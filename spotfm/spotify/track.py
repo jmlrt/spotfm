@@ -87,6 +87,7 @@ class Track:
         self._genres = None
         self.liked = 0
         self.liked_at = None
+        self.duration_ms = None
 
     def __repr__(self):
         artists_names = [artist.name for artist in self.artists]
@@ -347,12 +348,13 @@ class Track:
             # Try new schema first (with lifecycle and liked columns)
             result = sqlite.select_db(
                 sqlite.DATABASE,
-                f"SELECT name, updated_at, created_at, last_seen_at, liked, liked_at FROM tracks WHERE id == '{self.id}'",
+                f"SELECT name, updated_at, created_at, last_seen_at, liked, liked_at, duration_ms FROM tracks WHERE id == '{self.id}'",
             ).fetchone()
             if result:
-                self.name, self.updated, self.created_at, self.last_seen_at, liked, liked_at = result
+                self.name, self.updated, self.created_at, self.last_seen_at, liked, liked_at, duration_ms = result
                 self.liked = 1 if liked else 0
                 self.liked_at = liked_at
+                self.duration_ms = duration_ms
         except sqlite3.OperationalError as e:
             # Fallback to old schema (columns don't exist yet)
             if "no such column" in str(e).lower():
@@ -367,6 +369,7 @@ class Track:
                     self.last_seen_at = str(date.today())
                     self.liked = 0
                     self.liked_at = None
+                    self.duration_ms = None
             else:
                 raise
         except TypeError:
@@ -402,6 +405,7 @@ class Track:
         self.artists_id = [artist["id"] for artist in track["artists"]]
         self.artists = [Artist.get_artist(id, client) for id in self.artists_id]
         self.updated = str(date.today())
+        self.duration_ms = track.get("duration_ms")
         # Only set created_at if not already set (preserve original creation date)
         if not hasattr(self, "created_at") or self.created_at is None:
             self.created_at = str(date.today())
@@ -416,6 +420,7 @@ class Track:
         self.artists_id = [artist["id"] for artist in track["artists"]]
         self.artists = [Artist.get_artist(id, client) for id in self.artists_id]
         self.updated = str(date.today())
+        self.duration_ms = track.get("duration_ms")
 
     def sync_to_db(self, client):
         logging.info("Syncing track %s to database", self.id)
@@ -449,13 +454,16 @@ class Track:
             liked = 1 if getattr(self, "liked", 0) else 0
             liked_at = getattr(self, "liked_at", None)
             liked_at_val = f"'{liked_at}'" if liked_at else "NULL"
+            duration = getattr(self, "duration_ms", None)
+            duration_val = str(int(duration)) if duration is not None else "NULL"
             queries.append(
-                f"INSERT OR REPLACE INTO tracks (id, name, updated_at, created_at, last_seen_at, liked, liked_at) VALUES "
+                f"INSERT OR REPLACE INTO tracks (id, name, updated_at, created_at, last_seen_at, liked, liked_at, duration_ms) VALUES "
                 f"('{self.id}', '{self.name}', '{self.updated}', "
                 f"COALESCE((SELECT created_at FROM tracks WHERE id = '{self.id}'), '{created}'), "
                 f"'{last_seen}', "
                 f"COALESCE((SELECT liked FROM tracks WHERE id = '{self.id}'), {liked}), "
-                f"COALESCE((SELECT liked_at FROM tracks WHERE id = '{self.id}'), {liked_at_val}))"
+                f"COALESCE((SELECT liked_at FROM tracks WHERE id = '{self.id}'), {liked_at_val}), "
+                f"COALESCE({duration_val}, (SELECT duration_ms FROM tracks WHERE id = '{self.id}')))"
             )
         else:
             # Old schema without lifecycle tracking
