@@ -936,3 +936,62 @@ class TestPlaylistRemoveTracks:
         # Should not call API and return empty list
         mock_spotify_client.playlist_remove_all_occurrences_of_items.assert_not_called()
         assert result == []
+
+
+@pytest.mark.unit
+class TestParameterizedQueries:
+    """Regression tests for issue #65: values must be bound as parameters, never interpolated into SQL."""
+
+    def test_sync_to_db_with_quotes_in_values(self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client):
+        """Playlist id/name/snapshot_id containing quotes are stored verbatim."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        playlist = Playlist("playlist'1")
+        playlist.name = "It's a Playlist"
+        playlist.owner = "user'1"
+        playlist.updated = "2024-01-01"
+        playlist.snapshot_id = "snap'1"
+        playlist.raw_tracks = [("track'1", "2024-01-01T00:00:00Z")]
+
+        track1 = Track("track'1")
+        track1.name = "Track 1"
+        track1.album_id = "album1"
+        track1.updated = "2024-01-01"
+        track1.artists = []
+        playlist.tracks = [track1]
+
+        with patch("spotfm.spotify.track.Album.get_album"):
+            playlist.sync_to_db(mock_spotify_client)
+
+        conn = sqlite3.connect(str(temp_database))
+        cursor = conn.cursor()
+        row = cursor.execute(
+            "SELECT id, name, owner, snapshot_id FROM playlists WHERE id = ?", ("playlist'1",)
+        ).fetchone()
+        pt = cursor.execute(
+            "SELECT playlist_id, track_id, added_at FROM playlists_tracks WHERE playlist_id = ?", ("playlist'1",)
+        ).fetchone()
+        conn.close()
+
+        assert row == ("playlist'1", "It's a Playlist", "user'1", "snap'1")
+        assert pt == ("playlist'1", "track'1", "2024-01-01T00:00:00Z")
+
+    def test_update_from_db_with_quote_in_id(self, temp_database, monkeypatch):
+        """update_from_db reads back a playlist whose id contains a quote."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+
+        conn = sqlite3.connect(temp_database)
+        conn.execute(
+            "INSERT INTO playlists VALUES (?, ?, ?, ?)", ("playlist'1", "Quote Playlist", "user1", "2024-01-01")
+        )
+        conn.execute("INSERT INTO playlists_tracks VALUES (?, ?, ?)", ("playlist'1", "track1", "2024-01-01T00:00:00Z"))
+        conn.commit()
+        conn.close()
+
+        playlist = Playlist("playlist'1")
+        assert playlist.update_from_db() is True
+        assert playlist.name == "Quote Playlist"
+        assert playlist.raw_tracks == [("track1", "2024-01-01T00:00:00Z")]

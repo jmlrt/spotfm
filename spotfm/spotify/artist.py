@@ -89,13 +89,13 @@ class Artist:
     def update_from_db(self):
         try:
             self.name, self.updated = sqlite.select_db(
-                sqlite.DATABASE, f"SELECT name, updated_at FROM artists WHERE id == '{self.id}'"
+                sqlite.DATABASE, "SELECT name, updated_at FROM artists WHERE id == ?", (self.id,)
             ).fetchone()
         except TypeError:
             logging.debug("Artist ID %s not found in database", self.id)
             return False
         results = sqlite.select_db(
-            sqlite.DATABASE, f"SELECT genre FROM artists_genres WHERE artist_id == '{self.id}'"
+            sqlite.DATABASE, "SELECT genre FROM artists_genres WHERE artist_id == ?", (self.id,)
         ).fetchall()
         self.genres = [col[0] for col in results]
         logging.debug("Artist ID %s retrieved from database", self.id)
@@ -110,12 +110,13 @@ class Artist:
 
     def sync_to_db(self):
         logging.info("Syncing artist %s to database", self.id)
-        queries = []
-        queries.append(f"INSERT OR IGNORE INTO artists VALUES ('{self.id}', '{self.name}', '{self.updated}')")
+        statements = []
+        statements.append(("INSERT OR IGNORE INTO artists VALUES (?, ?, ?)", (self.id, self.name, self.updated)))
         if len(self.genres) > 0:
-            values = ""
+            placeholders = ",".join(["(?, ?)"] * len(self.genres))
+            params = []
             for genre in self.genres:
-                values += f"('{self.id}','{utils.sanitize_string(genre)}'),"
-            queries.append(f"INSERT OR IGNORE INTO artists_genres VALUES {values}".rstrip(","))
-        logging.debug(queries)
-        sqlite.query_db(sqlite.DATABASE, queries)
+                params.extend([self.id, utils.sanitize_string(genre)])
+            statements.append((f"INSERT OR IGNORE INTO artists_genres VALUES {placeholders}", tuple(params)))
+        logging.debug(statements)
+        sqlite.execute_statements(sqlite.DATABASE, statements)
