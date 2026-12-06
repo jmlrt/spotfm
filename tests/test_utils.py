@@ -182,7 +182,7 @@ class TestQueryDb:
         result = cursor.execute("SELECT * FROM tracks WHERE id = 'track1'").fetchone()
         conn.close()
 
-        assert result == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None)
+        assert result == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None, None)
 
     def test_query_db_multiple_queries(self, temp_database):
         """Test multiple queries in one call."""
@@ -253,7 +253,7 @@ class TestSelectDb:
         result = db_module.select_db(temp_database, "SELECT * FROM tracks WHERE id = ?", ("track1",))
         row = result.fetchone()
 
-        assert row == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None)
+        assert row == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None, None)
 
     def test_select_db_no_results(self, temp_database):
         """Test SELECT query with no results."""
@@ -283,8 +283,8 @@ class TestQueryDbSelect:
         results = db_module.query_db_select(temp_database, "SELECT * FROM tracks ORDER BY id")
 
         assert len(results) == 2
-        assert results[0] == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None)
-        assert results[1] == ("track2", "Track Two", "2024-01-02", "2024-01-02", "2024-01-02", 0, None)
+        assert results[0] == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None, None)
+        assert results[1] == ("track2", "Track Two", "2024-01-02", "2024-01-02", "2024-01-02", 0, None, None)
 
     def test_query_db_select_with_params(self, temp_database):
         """Test query_db_select with parameters."""
@@ -328,7 +328,7 @@ class TestQueryDbWithResults:
 
         assert results is not None
         assert len(results) == 1
-        assert results[0] == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None)
+        assert results[0] == ("track1", "Test Track", "2024-01-01", "2024-01-01", "2024-01-01", 0, None, None)
 
 
 @pytest.mark.unit

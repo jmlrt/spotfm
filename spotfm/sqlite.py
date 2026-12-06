@@ -89,6 +89,7 @@ def migrate_database_schema(database=None):
             cursor.execute("SELECT created_at FROM tracks LIMIT 1")
             cursor.execute("SELECT snapshot_id FROM playlists LIMIT 1")
             cursor.execute("SELECT liked FROM tracks LIMIT 1")
+            cursor.execute("SELECT duration_ms FROM tracks LIMIT 1")
             cursor.execute("SELECT newest_added_at FROM liked_sync_state LIMIT 1")
             cursor.execute("SELECT played_at_ms FROM plays LIMIT 1")
             logging.info("Database schema is up-to-date")
@@ -132,6 +133,15 @@ def migrate_database_schema(database=None):
         try:
             cursor.execute("ALTER TABLE tracks ADD COLUMN liked_at TEXT")
             logging.info("Added liked_at column to tracks table")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+
+        # Track duration in ms from the Spotify API payload (feeds duplicate
+        # categorization in spotfm.spotify.dupes)
+        try:
+            cursor.execute("ALTER TABLE tracks ADD COLUMN duration_ms INTEGER")
+            logging.info("Added duration_ms column to tracks table")
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
                 raise
