@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}spotfm — Play Log{% endblock %}
+{% block content %}
+<h2>Play Log</h2>
+
+{% include "_plays_header.html" %}
+
+<p>
+  Window:
+  {% for w in feed_windows %}
+    {% if w == "all" %}{% set label = "All time" %}{% else %}{% set label = w ~ " days" %}{% endif %}
+    {% if w == window %}<strong>{{ label }}</strong>{% else %}<a href="/plays?window={{ w }}">{{ label }}</a>{% endif %}
+    {% if not loop.last %} · {% endif %}
+  {% endfor %}
+</p>
+
+{% if plays %}
+<p>{{ pagination.total }} plays in window · page {{ pagination.page }}/{{ pagination.total_pages }}</p>
+{% include "_pagination.html" %}
+<table>
+  <thead>
+    <tr>
+      <th>Played at</th>
+      <th>Artist</th>
+      <th>Track</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for play in plays %}
+    <tr>
+      <td><time datetime="{{ play.played_at }}">{{ play.played_at }}</time></td>
+      <td>{{ play.artist or "—" }}</td>
+      <td><a href="{{ play.url }}" target="_blank" rel="noopener">{{ play.title }}</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% include "_pagination.html" %}
+<script>
+// The DB stores UTC timestamps; render them in the browser's local timezone as YYYY-MM-DD hh:mm
+document.querySelectorAll("time[datetime]").forEach(function (el) {
+  var d = new Date(el.getAttribute("datetime"));
+  if (isNaN(d)) return;
+  var p = function (n) { return String(n).padStart(2, "0"); };
+  el.textContent = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+});
+</script>
+{% else %}
+<p>No plays in this window yet.</p>
+{% endif %}
+{% endblock %}

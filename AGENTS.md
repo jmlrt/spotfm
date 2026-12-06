@@ -12,7 +12,7 @@ This is a quick reference. For comprehensive documentation:
 
 ## What is spotfm?
 
-A Python library and CLI tool for Spotify and Last.FM API interaction. Focuses on playlist management, track discovery, and music library analytics. Data syncs to a local SQLite database for offline querying.
+A Python library and CLI tool for Spotify API interaction. Focuses on playlist management, track discovery, and music library analytics. Data syncs to a local SQLite database for offline querying.
 
 ## Tooling
 
@@ -50,18 +50,18 @@ A Python library and CLI tool for Spotify and Last.FM API interaction. Focuses o
 
 **Module Map:**
 - `spotfm/cli.py` - CLI entry point, argument parsing
-- `spotfm/lastfm.py` - Last.FM client and scrobble analysis
 - `spotfm/spotify/client.py` - Spotify wrapper, playlist filtering
 - `spotfm/spotify/track.py` - Track model with lifecycle tracking
 - `spotfm/spotify/album.py`, `artist.py`, `playlist.py` - Entity models
 - `spotfm/spotify/dupes.py` - Duplicate detection (ID and fuzzy match)
 - `spotfm/spotify/misc.py` - High-level commands (discover, add, remove, count, liked-songs sync, track queries)
+- `spotfm/spotify/plays.py` - Listening history: recently-played poll, play counts, history import
 - `spotfm/sqlite.py` - SQLite singleton connection management, schema migration, parameterized write helpers
 - `spotfm/utils.py` - Config, caching, string sanitization
 - `spotfm/web/` - FastAPI web UI (routes/, jobs/, templates/); jobs run in-process, single worker
 
 **Layered Separation Rule (core vs. presentation):**
-- Core modules (`spotfm/spotify/`, `spotfm/lastfm.py`): return structured data (dicts/lists), use `logging` for observability, never call `print()`
+- Core modules (`spotfm/spotify/`): return structured data (dicts/lists), use `logging` for observability, never call `print()`
 - Presentation layer (`spotfm/cli.py`, `spotfm/web/`): format and display data; never own business logic
 - Shared orchestration logic used by both CLI and web belongs in the core module, not duplicated in each caller
 
@@ -103,3 +103,17 @@ A Python library and CLI tool for Spotify and Last.FM API interaction. Focuses o
 Markers: `@pytest.mark.unit` (fast), `@pytest.mark.integration` (temp databases), `@pytest.mark.slow` (run with `pytest -m slow`).
 
 Requirement: 90%+ coverage on modified code before committing.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues (github.com/jmlrt/spotfm) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.

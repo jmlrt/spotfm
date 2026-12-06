@@ -29,11 +29,10 @@ excluded_playlists = []
 sources_playlists = ["source1"]
 discover_playlist = "discover_id"
 
-[lastfm]
-api_key = "test_lfm_key"
-api_secret = "test_lfm_secret"
-username = "testuser"
-password_hash = "testhash"
+[plays]
+period = 90
+plays_minimum = 2
+period_minimum = 2
 """)
     return config_file
 
@@ -72,8 +71,23 @@ def app(temp_database, test_config_file, monkeypatch):
 
 @pytest.fixture
 def client(app):
-    with TestClient(app, raise_server_exceptions=True) as c:
-        yield c
+    # The Client patch must stay active for the whole TestClient context: the lifespan
+    # (entered on __enter__) starts an immediate plays poll, which would otherwise hit
+    # real OAuth/API. Cancelling the poll task does not stop an already-spawned sync.
+    import unittest.mock as mock
+
+    with mock.patch("spotfm.web.app.spotify_client.Client") as mock_client_cls:
+        mock_client_cls.return_value = mock.MagicMock()
+        with TestClient(app, raise_server_exceptions=True) as c:
+            # The lifespan starts the recurring plays poll; tests drive sync-plays
+            # explicitly, so stop the background loop and clear any job it spawned.
+            poll_task = getattr(app.state, "plays_poll_task", None)
+            if poll_task is not None:
+                poll_task.cancel()
+            from spotfm.web.jobs import reset_jobs as _reset
+
+            _reset()
+            yield c
 
 
 @pytest.fixture

@@ -5,13 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "spotfm"
 version = "0.0.4"
-description = "Simple Python lib to interact with Spotify and Last.FM APIs"
+description = "Simple Python lib to interact with the Spotify API"
 readme = "README.md"
 requires-python = ">=3.14"
 license = {file = "LICENSE"}
 authors = [{name = "Julien Mailleret", email = "8582351+jmlrt@users.noreply.github.com"}]
 dependencies = [
-    "pylast",
     "rapidfuzz",
     "spotipy>=2.26.0",
 ]

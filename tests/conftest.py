@@ -174,11 +174,10 @@ excluded_playlists = ["playlist1", "playlist2"]
 sources_playlists = ["source1", "source2"]
 discover_playlist = "discover_id"
 
-[lastfm]
-api_key = "test_api_key"
-api_secret = "test_api_secret"
-username = "test_user"
-password_hash = "test_hash"
+[plays]
+period = 90
+plays_minimum = 2
+period_minimum = 2
 """
     config_file.write_text(config_content)
     return config_file

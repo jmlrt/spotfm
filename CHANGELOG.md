@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ BREAKING CHANGES
 
+- **Last.FM support removed** (API now requires a paid subscription; listening history now comes from Spotify)
+  - `spotfm/lastfm.py`, the `pylast` dependency, the `spfm lastfm` subcommand, the web "Scrobbles" tab, and `~/.spotfm/lastfm_state.json` are gone
+  - Config section `[lastfm]` replaced by `[plays]`
+  - New commands: `spfm spotify sync-plays` (poll recently-played), `spfm spotify recent-plays` (tracks played >= N times in the last X days, local query), `spfm spotify import-history -f <export dir>` (one-time seed from a Spotify Extended Streaming History export)
+  - New `plays` table; the web app polls plays hourly while running and the web tab is now "Plays" (`/plays`)
+  - Requires the `user-read-recently-played` OAuth scope
+
 - **Minimum Python version upgraded from 3.11 to 3.14**
   - Adopted PEP 758 bracketless exception syntax (`except A, B:` instead of `except (A, B):`)
   - CI/CD now tests only Python 3.14 (dropped 3.11, 3.12, 3.13 support)

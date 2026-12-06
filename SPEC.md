@@ -24,13 +24,13 @@ Last updated: 2026-03-15
 
 ## Project Overview
 
-**spotfm** is a Python library and CLI tool for interacting with Spotify and Last.FM APIs. It enables users to:
+**spotfm** is a Python library and CLI tool for interacting with the Spotify API. It enables users to:
 
 - Manage Spotify playlists
 - Discover new tracks from existing playlists
 - Find duplicate tracks (by ID or similarity)
 - Analyze music library with offline database queries
-- Track listening history from Last.FM
+- Track listening history from Spotify (recently played)
 
 ### Philosophy
 
@@ -42,7 +42,7 @@ Last updated: 2026-03-15
 ### Technologies
 
 - **Language**: Python 3.14+ (PEP 758 bracketless exception syntax)
-- **APIs**: Spotify Web API (spotipy), Last.FM API (pylast)
+- **APIs**: Spotify Web API (spotipy)
 - **Database**: SQLite with lifecycle tracking
 - **Caching**: Pickle files for individual entities
 - **Testing**: pytest with 240+ tests, ≥90% coverage target
@@ -57,7 +57,6 @@ Last updated: 2026-03-15
 ```
 spotfm/
 ├── cli.py              # CLI entry point, argument parsing
-├── lastfm.py           # Last.FM client, Track, User classes
 ├── spotify/
 │   ├── client.py       # Spotify API wrapper, playlist filtering
 │   ├── track.py        # Track entity with lifecycle tracking
@@ -66,7 +65,8 @@ spotfm/
 │   ├── playlist.py     # Playlist entity with batch operations
 │   ├── dupes.py        # Duplicate detection (ID, fuzzy match)
 │   ├── misc.py         # High-level commands (discover, add, remove, count)
-│   └── constants.py    # BATCH_SIZE, MARKET, etc.
+│   ├── plays.py        # Listening history (recently-played poll, play counts, history import)
+│   └── constants.py    # SCOPE, MARKET, etc.
 ├── sqlite.py           # SQLite singleton connection, schema migrations
 └── utils.py            # Config parsing, caching, string sanitization
 ```
@@ -131,6 +131,15 @@ spotfm/
 
 - `liked_sync_state`: single row (`id = 1`); `spotify_total` and `newest_added_at` observed
   at the last liked sync — the fast-path comparison state (see [Liked Songs Support](#liked-songs-saved-tracks-support))
+
+### Listening History
+
+- `plays`: rows polled from `GET /me/player/recently-played` (`sync-plays`, hourly web job) or
+  imported once from a Spotify Extended Streaming History export (`import-history`)
+  - `track_id` + `played_at_ms` (primary key, dedupes overlapping polls); `played_at` ISO string,
+    `played_at_ms` ms-since-epoch used as the incremental `after` cursor
+  - `name`/`artists` denormalized from the API payload so play counting never needs API calls
+  - Indexed on `played_at_ms`
 
 ---
 
@@ -498,56 +507,70 @@ spfm spotify find-duplicate-names | sed 's/\x1b\[[0-9;]*m//g' > similar.csv  # S
 - Query tracks with relink information from Spotify API
 - Export to CSV with original and new track IDs
 
-### Last.FM Commands
+### Play History Commands
 
-#### `recent-scrobbles`
-**Purpose**: Fetch recent listening history from Last.FM with automatic state tracking
+#### `sync-plays`
+**Purpose**: Poll `GET /me/player/recently-played` and store new plays in the `plays` table
 
-**State Tracking Behavior**:
-- **First run**: Initializes state file (`~/.spotfm/lastfm_state.json`) with current playcount, fetches up to `--limit` scrobbles (default: 50, configurable via `spotfm.toml`)
-- **Subsequent runs**: Fetches ALL new scrobbles since last run, auto-updates state
-- **Explicit limit override**: Passing `--limit` fetches that many of the most recent scrobbles (full fetch) instead of incremental mode, and updates state to the current playcount
-- **State file**: Stores `last_scrobble_count` and `last_run_date` for tracking
-- **Error handling**: If fetch fails, state is not advanced (safe rollback)
+- Incremental: the `after` cursor is the newest stored `played_at_ms`; one API call (max 50 items) in the common case
+- `(track_id, played_at_ms)` primary key dedupes overlaps; relinked tracks stored under their original (`linked_from`) ID
+- Episodes and unavailable tracks are skipped
+- Runs hourly as a recurring web-app job while the container is up; plays made while the poller is down are lost (accepted trade-off — the endpoint only retains the ~50 most recent plays)
+- Requires the `user-read-recently-played` OAuth scope (part of `SCOPE`)
+
+#### `recent-plays`
+**Purpose**: List tracks played often enough to review, from the local `plays` table (no API calls)
 
 **Parameters**:
-- `-l, --limit`: Number of recent scrobbles to fetch, overriding incremental mode (default: 50 on first run, all new scrobbles on subsequent runs)
-- `-s, --scrobbles-minimum`: Minimum total scrobbles to include (default: 4, configurable via `spotfm.toml`)
-- `-p, --period`: Period in days to count scrobbles within (default: 90)
-- `--period-minimum`: Minimum scrobbles required in period window (default: unset = no filter; configurable via `spotfm.toml`)
+- `--period`: Period in days for the in-period count (default: config or 90)
+- `-s, --plays-minimum`: Minimum total plays to include (default: config or 2)
+- `--period-minimum`: Minimum plays within the period window (default: config or 2)
 - `-i, --interactive`: Open results in `$EDITOR` with automatic deduplication (default: false)
 
 **Config Defaults** (optional in `spotfm.toml`):
 ```toml
-[lastfm]
-scrobbles_minimum = 2   # Minimum total scrobbles (default: 4)
+[plays]
+period = 90
+plays_minimum = 2
+period_minimum = 2
+poll_interval_seconds = 3600
 ```
 
-**Output**: Deduplicated list of tracks with format: `Artist - Title - period_scrobbles - total_scrobbles - url`
+**Output**: List of tracks with format: `Artist - Title - period_plays - total_plays - url`
 
 **Examples**:
 ```bash
-# Basic: Initialize state and fetch 50 scrobbles
-spfm lastfm recent-scrobbles
+# Tracks played at least twice in the last 90 days
+spfm spotify recent-plays
 
-# First run with custom limit
-spfm lastfm recent-scrobbles -l 100
-
-# Subsequent runs: Automatically fetches all new scrobbles
-spfm lastfm recent-scrobbles
-
-# Filter by minimum scrobbles in period
-spfm lastfm recent-scrobbles --period-minimum 2
+# Custom window and thresholds
+spfm spotify recent-plays --period 30 -s 3 --period-minimum 2
 
 # Interactive mode with deduplication in editor
-spfm lastfm recent-scrobbles -i
-
-# Combine filters: total ≥2 AND period ≥2
-spfm lastfm recent-scrobbles -s 2 --period-minimum 2
-
-# With config defaults, interactive mode
-spfm lastfm recent-scrobbles -i
+spfm spotify recent-plays -i
 ```
+
+#### `import-history`
+**Purpose**: One-time seed of the `plays` table from a Spotify Extended Streaming History export
+
+```bash
+spfm spotify import-history -f ~/Downloads/my_spotify_data   # directory of JSON files
+```
+
+- Requires the extended format (entries with `spotify_track_uri` + `ts`); podcasts and legacy entries are skipped
+- Deduped against existing plays by primary key, plus a whole-second overlap check so a listen already polled at ms precision is not counted twice
+
+#### `plays-feed`
+**Purpose**: Raw play log, newest first, from the local `plays` table (no API calls)
+
+- `--window`: `7`, `30`, `90`, or `all` (default: 7); `--page`: 1-based page number (default: 1)
+- SQL-backed LIMIT/OFFSET pagination (100 per page) so the full history is never loaded into memory
+
+### Play History Web Pages
+
+- `/plays`: raw play log — time-window selector (7/30/90/all days, default 7), paginated 100/page, timestamps displayed in the browser's timezone
+- `/plays/frequent`: the threshold view (tracks played at least N times, equivalent to `recent-plays`), with the same filters as the CLI command
+- Both share the core `play_feed()` / `recent_plays()` queries in `spotfm/spotify/plays.py`; a "Sync plays now" button starts a `sync-plays` job (also polled hourly automatically while the app runs)
 
 ---
 
@@ -619,7 +642,6 @@ playlist_name = sanitize_string(user_input)  # Removes single quotes
 **Rate Limiting Strategy**:
 - **Spotify general rate**: ~10 requests/second (0.1s sleep between operations)
 - **Spotify album/artist metadata**: ~20 requests/second (0.05s sleep for faster hydration)
-- **Last.FM rate**: ~5 requests/second (0.2s sleep between requests)
 - **Parallelized track fetching**: ThreadPoolExecutor maintains ~10 req/s via submission-based rate limiting
 
 **Locations & Implementation**:
@@ -638,7 +660,6 @@ playlist_name = sanitize_string(user_input)  # Removes single quotes
 **Other Operations**:
 - Playlist track additions: 0.1s between each track addition (playlist modification helpers in misc.py)
 - Liked Songs sync: 0.1s between `/me/tracks` pages, between 40-URI contains chunks, and between relinked hydrations (`misc.update_liked_tracks`; relinked hydrations can burst a few single-entity fetches internally)
-- Last.FM API calls: 0.2s between requests (~5 req/s) (Last.FM client methods in lastfm.py)
 
 **Implementation Details**:
 - ThreadPoolExecutor hides 200ms network latency across 5 concurrent workers

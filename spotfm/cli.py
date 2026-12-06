@@ -1,5 +1,4 @@
 import argparse
-import contextlib
 import csv
 import logging
 import os
@@ -9,12 +8,12 @@ import sys
 import tempfile
 from logging.handlers import RotatingFileHandler
 
-from spotfm import lastfm, utils
-from spotfm.lastfm import fetch_recent_scrobbles, read_lastfm_state, save_lastfm_state
+from spotfm import utils
 from spotfm.spotify import client as spotify_client
 from spotfm.spotify import constants as spotify_constants
 from spotfm.spotify import dupes as spotify_dupes
 from spotfm.spotify import misc as spotify_misc
+from spotfm.spotify import plays as spotify_plays
 
 
 def _positive_int(value):
@@ -33,9 +32,17 @@ def _non_negative_int(value):
     return ivalue
 
 
-def _format_track(track_dict):
-    """Format a track dict as 'artist - title - period_scrobbles - total_scrobbles - url'."""
-    return f"{track_dict['artist']} - {track_dict['title']} - {track_dict['period_scrobbles']} - {track_dict['total_scrobbles']} - {track_dict['url']}"
+def _format_play(play_dict):
+    """Format a play dict as 'artist - title - period_plays - total_plays - url'."""
+    return (
+        f"{play_dict['artist']} - {play_dict['title']} - {play_dict['period_plays']} - "
+        f"{play_dict['total_plays']} - {play_dict['url']}"
+    )
+
+
+def _format_feed_play(play):
+    """Format a play-feed row as 'played_at - artist - title - url'."""
+    return f"{play['played_at']} - {play['artist']} - {play['title']} - {play['url']}"
 
 
 def _print_duplicate_ids(duplicates):
@@ -62,51 +69,23 @@ def _print_duplicate_names(duplicates):
         )
 
 
-def _rollback_lastfm_state(prev_count):
-    """Restore the pre-fetch scrobble count so a retry re-fetches the same scrobbles."""
-    if prev_count is not None:
-        save_lastfm_state(prev_count)
-    else:
-        # First run: the fetch initialized the state file — remove it again
-        with contextlib.suppress(OSError):
-            lastfm.LASTFM_STATE_FILE.unlink(missing_ok=True)
-
-
-def recent_scrobbles(user, limit, scrobbles_minimum, period, period_minimum, interactive, config):
-    # Snapshot state before fetching: interactive mode rolls back to it on editor failure
-    prev_state = read_lastfm_state()
-    prev_count = prev_state.get("last_scrobble_count") if isinstance(prev_state, dict) else None
-    is_first_run = prev_state is None
-
-    # Fetch scrobbles with incremental state management (orchestration in lastfm module)
-    tracks, mode = fetch_recent_scrobbles(
-        user, config, limit=limit, scrobbles_minimum=scrobbles_minimum, period=period, period_minimum=period_minimum
+def recent_plays(period, plays_minimum, period_minimum, interactive, config):
+    filters = spotify_plays.resolve_filters(
+        config, period=period, plays_minimum=plays_minimum, period_minimum=period_minimum
     )
 
-    # CLI-layer presentation: handle user feedback and interactive mode
-    if mode == "no_new":
-        print("No new scrobbles since last run.")
+    try:
+        tracks = spotify_plays.recent_plays(**filters)
+    except ValueError as exc:
+        print(f"Error: {exc}")
         return
-    elif mode == "incremental":
-        # prev_count is the pre-fetch snapshot; re-reading state now would return
-        # the count this run just saved. Report the diff, clamped to the API cap.
-        current_count = user.get_playcount()
-        fetched = min(current_count - prev_count, lastfm.LASTFM_MAX_LIMIT)
-        print(f"Fetching {fetched} new scrobbles (was {prev_count}, now {current_count}).")
-    else:  # mode == "full"
-        # First run shows initialization message; subsequent runs show fetch message
-        effective_limit = limit if limit is not None else config.get("limit", 50)
-        if is_first_run:
-            print(f"Initializing scrobble tracking. Fetching up to {effective_limit} recent scrobbles.")
-        else:
-            print(f"Fetching {len(tracks)} recent scrobbles.")
 
     if not tracks:
         print("No results found.")
         return
 
     if interactive:
-        lines = sorted({_format_track(s) for s in tracks})
+        lines = sorted({_format_play(s) for s in tracks})
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR", "vim")
         editor_args = shlex.split(editor)
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8", newline="\n") as f:
@@ -118,13 +97,11 @@ def recent_scrobbles(user, limit, scrobbles_minimum, period, period_minimum, int
             os.unlink(tmp)
         if result.returncode != 0:
             print(f"Editor command {' '.join(editor_args)} exited with status {result.returncode}.")
-            _rollback_lastfm_state(prev_count)
-            print("Last.FM state rolled back; fix the editor issue and retry.")
             return
     else:
         # Stream output in non-interactive mode
         for track in tracks:
-            print(_format_track(track))
+            print(_format_play(track))
 
 
 def count_tracks(playlists_pattern=None):
@@ -142,38 +119,6 @@ def count_tracks_by_playlists():
 
 def update_playlists(client, excluded_playlists, playlists_pattern=None):
     client.update_playlists(excluded_playlists, playlists_pattern)
-
-
-def lastfm_cli(args, config):
-    client = lastfm.Client(
-        config["lastfm"]["api_key"],
-        config["lastfm"]["api_secret"],
-        config["lastfm"]["username"],
-        config["lastfm"]["password_hash"],
-    )
-    user = lastfm.User(client.client)
-
-    match args.command:
-        case "recent-scrobbles":
-            # Use config default for scrobbles_minimum if not explicitly passed
-            scrobbles_minimum = args.scrobbles_minimum
-            if scrobbles_minimum is None:
-                scrobbles_minimum = config.get("lastfm", {}).get("scrobbles_minimum", 4)
-
-            # Use config default for period_minimum if not explicitly passed
-            period_minimum = args.period_minimum
-            if period_minimum is None:
-                period_minimum = config.get("lastfm", {}).get("period_minimum")
-
-            recent_scrobbles(
-                user,
-                args.limit,
-                scrobbles_minimum,
-                args.period,
-                period_minimum,
-                args.interactive,
-                config.get("lastfm", {}),
-            )
 
 
 def spotify_cli(args, config):
@@ -275,6 +220,26 @@ def spotify_cli(args, config):
                         f"{track['album_name']} - {track['release_year']} - "
                         f"{track['artist_genres']}"
                     )
+        case "sync-plays":
+            inserted = spotify_plays.sync_plays(client.client)
+            print(f"Stored {inserted} new plays.")
+        case "recent-plays":
+            recent_plays(args.period, args.plays_minimum, args.period_minimum, args.interactive, config)
+        case "plays-feed":
+            feed = spotify_plays.play_feed(window=args.window, page=args.page)
+            if not feed["plays"]:
+                print("No plays found.")
+            else:
+                for play in feed["plays"]:
+                    print(_format_feed_play(play))
+                window_label = "all time" if feed["window"] == "all" else f"last {feed['window']} days"
+                print(f"Page {feed['page']}/{feed['total_pages']} — {feed['total']} plays ({window_label})")
+        case "import-history":
+            if not args.file:
+                print("Error: import-history requires -f/--file (JSON file or export directory)")
+                return
+            total = spotify_plays.import_history(args.file)
+            print(f"Read {total} plays from history export.")
 
 
 def main():
@@ -307,45 +272,6 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true")
     subparsers = parser.add_subparsers(required=True, dest="group")
 
-    lastfm_parser = subparsers.add_parser("lastfm")
-    lastfm_parser.add_argument("command", choices=["recent-scrobbles"])
-    lastfm_parser.add_argument(
-        "-l",
-        "--limit",
-        default=None,
-        type=_positive_int,
-        help=(
-            "Number of recent scrobbles to fetch, overriding incremental mode"
-            " (default: config value or 50 on first run, all new scrobbles on subsequent runs)"
-        ),
-    )
-    lastfm_parser.add_argument(
-        "-s",
-        "--scrobbles-minimum",
-        default=None,
-        type=_non_negative_int,
-        help="Minimum total scrobbles to include in results (uses config value or 4 if not specified)",
-    )
-    lastfm_parser.add_argument(
-        "-p",
-        "--period",
-        default=90,
-        type=_positive_int,
-        help="Period in days to count scrobbles within (default: 90)",
-    )
-    lastfm_parser.add_argument(
-        "--period-minimum",
-        default=None,
-        type=_non_negative_int,
-        help="Minimum scrobbles in the period window (default: unset, i.e. no filter)",
-    )
-    lastfm_parser.add_argument(
-        "-i",
-        "--interactive",
-        action="store_true",
-        help="Open results in $EDITOR (or vim) with deduplication",
-    )
-
     spotify_parser = subparsers.add_parser("spotify")
     spotify_parser.add_argument(
         "command",
@@ -364,6 +290,10 @@ def main():
             "find-tracks",
             "find-liked-only",
             "update-liked",
+            "sync-plays",
+            "recent-plays",
+            "plays-feed",
+            "import-history",
         ],
     )
     spotify_parser.add_argument(
@@ -382,6 +312,43 @@ def main():
         action="store_true",
         help="Log track counts to CSV after update-playlists (configurable via spotfm.toml: track_counts_log, new_tracks_pattern)",
     )
+    spotify_parser.add_argument(
+        "--period",
+        default=None,
+        type=_positive_int,
+        help="Period in days to count plays within for recent-plays (default: config value or 90)",
+    )
+    spotify_parser.add_argument(
+        "-s",
+        "--plays-minimum",
+        default=None,
+        type=_non_negative_int,
+        help="Minimum total plays to include in recent-plays results (default: config value or 2)",
+    )
+    spotify_parser.add_argument(
+        "--period-minimum",
+        default=None,
+        type=_non_negative_int,
+        help="Minimum plays in the period window for recent-plays (default: config value or 2)",
+    )
+    spotify_parser.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="Open recent-plays results in $EDITOR (or vim) with deduplication",
+    )
+    spotify_parser.add_argument(
+        "--window",
+        default=spotify_plays.DEFAULT_FEED_WINDOW,
+        choices=list(spotify_plays.FEED_WINDOWS),
+        help=f"Time window for plays-feed (default: {spotify_plays.DEFAULT_FEED_WINDOW})",
+    )
+    spotify_parser.add_argument(
+        "--page",
+        default=1,
+        type=_positive_int,
+        help="Page number for plays-feed (default: 1)",
+    )
 
     args = parser.parse_args()
 
@@ -396,8 +363,6 @@ def main():
     config = utils.parse_config()
 
     match args.group:
-        case "lastfm":
-            lastfm_cli(args, config)
         case "spotify":
             spotify_cli(args, config)
 

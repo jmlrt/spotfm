@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,8 +11,10 @@ from fastapi.templating import Jinja2Templates
 
 from spotfm import utils
 from spotfm.spotify import client as spotify_client
+from spotfm.spotify import plays as plays_module
 from spotfm.web.auth import BasicAuthMiddleware
-from spotfm.web.routes import lastfm as lastfm_routes
+from spotfm.web.jobs import create_job, get_running_job, spawn_job
+from spotfm.web.routes import plays as plays_routes
 from spotfm.web.routes import spotify as spotify_routes
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -31,6 +34,23 @@ def create_app(config_file=None):
     if not api_key:
         raise RuntimeError("[web] api_key is missing or empty in spotfm.toml")
 
+    poll_interval = config.get("plays", {}).get("poll_interval_seconds", plays_module.POLL_INTERVAL_SECONDS)
+    if poll_interval <= 0:
+        # A zero/negative interval would make the poll loop fire back-to-back requests at Spotify
+        raise ValueError(f"[plays] poll_interval_seconds must be a positive number of seconds, got {poll_interval!r}")
+
+    async def _plays_poll_loop(app: FastAPI, interval: int):
+        """Recurring play-history poll: keeps the plays table fresh while the app runs.
+
+        Spotify only exposes the ~50 most recent plays, so the poll must run
+        regularly; hourly leaves comfortable headroom at ~25 plays/hour.
+        """
+        while True:
+            if get_running_job("sync-plays") is None:
+                job = create_job("sync-plays")
+                spawn_job(job, plays_module.sync_plays, app.state.spotify_client.client)
+            await asyncio.sleep(interval)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.config = config
@@ -39,14 +59,16 @@ def create_app(config_file=None):
             client_id=spotify_cfg["client_id"],
             client_secret=spotify_cfg["client_secret"],
         )
+        app.state.plays_poll_task = asyncio.create_task(_plays_poll_loop(app, poll_interval))
         yield
+        app.state.plays_poll_task.cancel()
 
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(BasicAuthMiddleware, api_key=api_key)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     app.include_router(spotify_routes.router)
-    app.include_router(lastfm_routes.router)
+    app.include_router(plays_routes.router)
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
