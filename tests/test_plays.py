@@ -213,6 +213,12 @@ class TestRecentPlays:
     def test_empty_table_returns_empty_list(self, db):
         assert plays.recent_plays() == []
 
+    @pytest.mark.parametrize("period", [0, -5, plays.MAX_PERIOD_DAYS + 1, 1_000_000_000, 2.5, "90"])
+    def test_invalid_period_rejected(self, db, period):
+        """period=0 or huge values must raise ValueError, not overflow timedelta (HTTP 500 in web)."""
+        with pytest.raises(ValueError, match="period must be a whole number of days"):
+            plays.recent_plays(period=period)
+
 
 @pytest.mark.unit
 class TestPlayFeed:

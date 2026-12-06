@@ -74,7 +74,11 @@ def recent_plays(period, plays_minimum, period_minimum, interactive, config):
         config, period=period, plays_minimum=plays_minimum, period_minimum=period_minimum
     )
 
-    tracks = spotify_plays.recent_plays(**filters)
+    try:
+        tracks = spotify_plays.recent_plays(**filters)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        return
 
     if not tracks:
         print("No results found.")
@@ -335,9 +339,9 @@ def main():
     )
     spotify_parser.add_argument(
         "--window",
-        default="7",
-        choices=["7", "30", "90", "all"],
-        help="Time window for plays-feed (default: 7)",
+        default=spotify_plays.DEFAULT_FEED_WINDOW,
+        choices=list(spotify_plays.FEED_WINDOWS),
+        help=f"Time window for plays-feed (default: {spotify_plays.DEFAULT_FEED_WINDOW})",
     )
     spotify_parser.add_argument(
         "--page",

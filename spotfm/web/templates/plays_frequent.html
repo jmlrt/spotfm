@@ -9,7 +9,7 @@
 <p style="color: red;"><strong>Error:</strong> {{ error }}</p>
 {% endif %}
 
-{% if state == "form" and not error %}
+{% if state == "form" %}
 <form method="post" action="/plays/frequent">
   <div class="filter-grid">
     <label>

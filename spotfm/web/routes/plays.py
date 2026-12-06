@@ -87,9 +87,17 @@ async def plays_frequent_query(request: Request):
         period_minimum=_form_int(form.get("period_minimum")),
     )
 
-    tracks = plays_module.recent_plays(**filters)
-    # Default order: descending by period plays
-    tracks.sort(key=lambda r: r["period_plays"], reverse=True)
+    try:
+        tracks = plays_module.recent_plays(**filters)
+    except ValueError as exc:
+        # e.g. period=0 or an absurdly large period from a hand-crafted POST —
+        # show the form again with the error instead of an uncaught 500
+        return templates.TemplateResponse(
+            request,
+            "plays_frequent.html",
+            context=_plays_context(request, config, state=_FORM_CONTEXT, error=str(exc)),
+        )
+    # recent_plays() already returns rows ordered by period_plays DESC
 
     return templates.TemplateResponse(
         request,

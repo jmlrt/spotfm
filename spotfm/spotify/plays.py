@@ -35,12 +35,19 @@ PLAYS_PAGE_SIZE = 50  # GET /me/player/recently-played documented max per call
 DEFAULT_PERIOD_DAYS = 90
 DEFAULT_PLAYS_MINIMUM = 2
 DEFAULT_PERIOD_MINIMUM = 2
+# Upper bound for the recent-plays period window: 100 years is beyond any possible
+# Spotify history and far below timedelta.max (~2.7M years), so timedelta(days=period)
+# can never overflow
+MAX_PERIOD_DAYS = 36500
 POLL_INTERVAL_SECONDS = 3600  # Hourly recurring poll in the web app
 
-# Raw play log (play_feed): selectable time windows in days ("all" = no cutoff)
+# Raw play log (play_feed): selectable time windows in days ("all" = no cutoff).
+# Single source of truth for the window choices — the CLI builds its argparse
+# choices from this dict, the web UI renders the selector from it
 FEED_WINDOWS = {"7": 7, "30": 30, "90": 90, "all": None}
 DEFAULT_FEED_WINDOW = "7"
-# Kept in sync with spotfm.web.pagination.PAGE_SIZE; the web layer passes it explicitly
+# Default page size for play_feed (used by the CLI); the web layer passes its own
+# pagination.PAGE_SIZE explicitly
 FEED_PAGE_SIZE = 100
 
 
@@ -188,7 +195,12 @@ def recent_plays(
     Returns:
         List of dicts: artist, title, period_plays, total_plays, url — ordered by
         period_plays descending. Pure local query, no API calls.
+
+    Raises:
+        ValueError: if period is not a whole number of days in [1, MAX_PERIOD_DAYS]
     """
+    if not isinstance(period, int) or isinstance(period, bool) or not 1 <= period <= MAX_PERIOD_DAYS:
+        raise ValueError(f"period must be a whole number of days between 1 and {MAX_PERIOD_DAYS}, got {period!r}")
     cutoff_ms = int((datetime.now(UTC) - timedelta(days=period)).timestamp() * 1000)
     query = """
         SELECT track_id, name, artists,

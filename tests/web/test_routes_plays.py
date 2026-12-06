@@ -134,6 +134,19 @@ def test_frequent_query_respects_period(authed_client):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("period", ["0", "1000000000"])
+def test_frequent_query_rejects_invalid_period_without_500(authed_client, period):
+    """A hand-crafted POST with period=0 or an overflowing value must re-render the
+    form with an error (200), not raise an uncaught OverflowError (500).
+    (Non-numeric input falls back to the configured default via _form_int.)"""
+    _seed_plays()
+    resp = authed_client.post("/plays/frequent", data={"period": period, "plays_minimum": "2", "period_minimum": "2"})
+    assert resp.status_code == 200
+    assert "Error:" in resp.text
+    assert 'method="post"' in resp.text  # form shown again so the value can be corrected
+
+
+@pytest.mark.unit
 def test_newest_play_displayed_by_timestamp_not_text_sort(authed_client):
     """Mixed-precision timestamps: an imported second-precision "...00Z" must not be
     displayed as newer than a polled ms-precision "...00.500Z" play."""
