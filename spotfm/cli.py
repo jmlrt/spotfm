@@ -122,11 +122,6 @@ def update_playlists(client, excluded_playlists, playlists_pattern=None):
 
 
 def spotify_cli(args, config):
-    # Validate that --log-counts is only used with update-playlists
-    if hasattr(args, "log_counts") and args.log_counts and args.command != "update-playlists":
-        print("Error: --log-counts flag is only available for the 'update-playlists' command")
-        raise SystemExit(1)
-
     client = spotify_client.Client(
         config["spotify"]["client_id"],
         config["spotify"]["client_secret"],
@@ -242,6 +237,127 @@ def spotify_cli(args, config):
             print(f"Read {total} plays from history export.")
 
 
+def build_parser():
+    """Build the CLI argument parser.
+
+    Each spotify command is a nested subparser so argparse enforces flag/command
+    compatibility: `spfm spotify <command> [flags]` rejects flags that the command
+    does not take (exit code 2) instead of silently ignoring them.
+    """
+    parser = argparse.ArgumentParser(
+        prog="spotfm",
+    )
+    parser.add_argument("--info", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    subparsers = parser.add_subparsers(required=True, dest="group")
+
+    spotify_parser = subparsers.add_parser("spotify", help="Spotify library commands")
+    commands = spotify_parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def add_command(name, help_text):
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.set_defaults(command=name)
+        return cmd
+
+    def add_playlists_flag(cmd):
+        cmd.add_argument(
+            "-p",
+            "--playlists",
+            nargs="+",
+            help="Playlist ID(s) or name pattern(s) (use %% as wildcard for LIKE syntax)",
+        )
+
+    def add_file_flag(cmd):
+        cmd.add_argument(
+            "-f",
+            "--file",
+            help="Input file (history export for import-history, track list for add/remove-tracks-from-file)",
+        )
+
+    def add_output_flag(cmd):
+        cmd.add_argument("-o", "--output", help="Output CSV file path")
+
+    cmd = add_command("count-tracks", "Count tracks overall and liked")
+    add_playlists_flag(cmd)
+    add_command("count-tracks-by-playlists", "Count tracks per playlist")
+    cmd = add_command("update-playlists", "Sync playlists to the local database")
+    add_playlists_flag(cmd)
+    cmd.add_argument(
+        "--log-counts",
+        action="store_true",
+        help="Log track counts to CSV after update-playlists (configurable via spotfm.toml: track_counts_log, new_tracks_pattern)",
+    )
+    cmd = add_command("add-tracks-from-file", "Add tracks from a file to the discover playlist")
+    add_file_flag(cmd)
+    cmd = add_command("add-tracks-from-file-batch", "Add tracks from a file to the discover playlist in batches")
+    add_file_flag(cmd)
+    cmd = add_command("remove-tracks-from-playlist", "Remove tracks listed in a file from a playlist")
+    add_playlists_flag(cmd)
+    add_file_flag(cmd)
+    add_command("discover-from-playlists", "Discover new tracks from source playlists")
+    add_command("find-duplicate-ids", "Find tracks appearing in multiple playlists (exact ID match)")
+    cmd = add_command("find-duplicate-names", "Find tracks with similar names (fuzzy match)")
+    cmd.add_argument(
+        "-t", "--threshold", type=int, default=95, help="Similarity threshold for fuzzy matching (0-100, default 95)"
+    )
+    cmd = add_command("find-relinked-tracks", "Find tracks that were relinked to a replacement ID")
+    add_output_flag(cmd)
+    add_command("list-playlists-with-track-counts", "List playlists with their track counts")
+    cmd = add_command("find-tracks", "Find tracks by playlist/date/genre/liked filters")
+    add_playlists_flag(cmd)
+    cmd.add_argument("--start-date", help="Filter by album release start date (YYYY-MM-DD)")
+    cmd.add_argument("--end-date", help="Filter by album release end date (YYYY-MM-DD)")
+    cmd.add_argument("--genre", help="Filter by genre using a regex pattern")
+    add_output_flag(cmd)
+    cmd = add_command("find-liked-only", "Find liked tracks not present in any playlist")
+    add_output_flag(cmd)
+    add_command("update-liked", "Sync liked songs to the local database")
+    add_command("sync-plays", "Poll Spotify recently-played and store new plays")
+    cmd = add_command("recent-plays", "Show most played tracks within a period")
+    cmd.add_argument(
+        "--period",
+        default=None,
+        type=_positive_int,
+        help="Period in days to count plays within for recent-plays (default: config value or 90)",
+    )
+    cmd.add_argument(
+        "-s",
+        "--plays-minimum",
+        default=None,
+        type=_non_negative_int,
+        help="Minimum total plays to include in recent-plays results (default: config value or 2)",
+    )
+    cmd.add_argument(
+        "--period-minimum",
+        default=None,
+        type=_non_negative_int,
+        help="Minimum plays in the period window for recent-plays (default: config value or 2)",
+    )
+    cmd.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="Open recent-plays results in $EDITOR (or vim) with deduplication",
+    )
+    cmd = add_command("plays-feed", "Browse stored plays, newest first, paginated")
+    cmd.add_argument(
+        "--window",
+        default=spotify_plays.DEFAULT_FEED_WINDOW,
+        choices=list(spotify_plays.FEED_WINDOWS),
+        help=f"Time window for plays-feed (default: {spotify_plays.DEFAULT_FEED_WINDOW})",
+    )
+    cmd.add_argument(
+        "--page",
+        default=1,
+        type=_positive_int,
+        help="Page number for plays-feed (default: 1)",
+    )
+    cmd = add_command("import-history", "Import plays from a Spotify history export")
+    add_file_flag(cmd)
+
+    return parser
+
+
 def main():
     # Set root logger to INFO to pass messages through to the file handler (INFO level).
     # Raised to DEBUG after arg parsing only when -v/--verbose is set.
@@ -265,92 +381,7 @@ def main():
     console_handler.setLevel(logging.WARNING)  # Default: only warnings/errors
     root_logger.addHandler(console_handler)
 
-    parser = argparse.ArgumentParser(
-        prog="spotfm",
-    )
-    parser.add_argument("--info", action="store_true")
-    parser.add_argument("-v", "--verbose", action="store_true")
-    subparsers = parser.add_subparsers(required=True, dest="group")
-
-    spotify_parser = subparsers.add_parser("spotify")
-    spotify_parser.add_argument(
-        "command",
-        choices=[
-            "count-tracks",
-            "count-tracks-by-playlists",
-            "update-playlists",
-            "add-tracks-from-file",
-            "add-tracks-from-file-batch",
-            "remove-tracks-from-playlist",
-            "discover-from-playlists",
-            "find-duplicate-ids",
-            "find-duplicate-names",
-            "find-relinked-tracks",
-            "list-playlists-with-track-counts",
-            "find-tracks",
-            "find-liked-only",
-            "update-liked",
-            "sync-plays",
-            "recent-plays",
-            "plays-feed",
-            "import-history",
-        ],
-    )
-    spotify_parser.add_argument(
-        "-p", "--playlists", nargs="+", help="Playlist ID(s) or name pattern(s) (use %% as wildcard for LIKE syntax)"
-    )
-    spotify_parser.add_argument("-f", "--file")
-    spotify_parser.add_argument("-o", "--output", help="Output CSV file path (for find-tracks, find-relinked-tracks)")
-    spotify_parser.add_argument("--start-date", help="Filter by album release start date (YYYY-MM-DD)")
-    spotify_parser.add_argument("--end-date", help="Filter by album release end date (YYYY-MM-DD)")
-    spotify_parser.add_argument("--genre", help="Filter by genre using a regex pattern")
-    spotify_parser.add_argument(
-        "-t", "--threshold", type=int, default=95, help="Similarity threshold for fuzzy matching (0-100, default 95)"
-    )
-    spotify_parser.add_argument(
-        "--log-counts",
-        action="store_true",
-        help="Log track counts to CSV after update-playlists (configurable via spotfm.toml: track_counts_log, new_tracks_pattern)",
-    )
-    spotify_parser.add_argument(
-        "--period",
-        default=None,
-        type=_positive_int,
-        help="Period in days to count plays within for recent-plays (default: config value or 90)",
-    )
-    spotify_parser.add_argument(
-        "-s",
-        "--plays-minimum",
-        default=None,
-        type=_non_negative_int,
-        help="Minimum total plays to include in recent-plays results (default: config value or 2)",
-    )
-    spotify_parser.add_argument(
-        "--period-minimum",
-        default=None,
-        type=_non_negative_int,
-        help="Minimum plays in the period window for recent-plays (default: config value or 2)",
-    )
-    spotify_parser.add_argument(
-        "-i",
-        "--interactive",
-        action="store_true",
-        help="Open recent-plays results in $EDITOR (or vim) with deduplication",
-    )
-    spotify_parser.add_argument(
-        "--window",
-        default=spotify_plays.DEFAULT_FEED_WINDOW,
-        choices=list(spotify_plays.FEED_WINDOWS),
-        help=f"Time window for plays-feed (default: {spotify_plays.DEFAULT_FEED_WINDOW})",
-    )
-    spotify_parser.add_argument(
-        "--page",
-        default=1,
-        type=_positive_int,
-        help="Page number for plays-feed (default: 1)",
-    )
-
-    args = parser.parse_args()
+    args = build_parser().parse_args()
 
     # Set console handler level based on flags
     console_handler.setLevel(logging.WARNING)  # Default
