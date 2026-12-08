@@ -106,3 +106,19 @@ th a:hover { text-decoration: underline; }
 .pagination-nav .pagination-info { margin-left: 0.4rem; color: var(--pico-muted-color); }
 
 nav a { white-space: nowrap; }
+
+/* ── Resizable table columns ── */
+.table-scroll { overflow-x: auto; }
+table.resizable th { position: relative; user-select: none; }
+.col-resize-handle {
+  position: absolute;
+  right: -4px;
+  top: 0;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 1;
+  touch-action: none;
+}
+.col-resize-handle:hover { background: var(--pico-primary); opacity: 0.4; }
+body.dragging { user-select: none; }
