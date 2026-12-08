@@ -24,14 +24,14 @@ def get_playlists_for_track(track_id):
     Returns:
         List of (playlist_id, playlist_name) tuples
     """
-    query = f"""
+    query = """
         SELECT p.id, p.name
         FROM playlists p
         JOIN playlists_tracks pt ON p.id = pt.playlist_id
-        WHERE pt.track_id = '{track_id}'
+        WHERE pt.track_id = ?
         ORDER BY p.name
     """
-    results = sqlite.select_db(sqlite.DATABASE, query).fetchall()
+    results = sqlite.select_db(sqlite.DATABASE, query, (track_id,)).fetchall()
     return [(row[0], row[1]) for row in results]
 
 

@@ -995,3 +995,41 @@ class TestParameterizedQueries:
         assert playlist.update_from_db() is True
         assert playlist.name == "Quote Playlist"
         assert playlist.raw_tracks == [("track1", "2024-01-01T00:00:00Z")]
+
+    def test_sync_to_db_with_none_added_at_keeps_membership(
+        self, temp_database, temp_cache_dir, monkeypatch, mock_spotify_client
+    ):
+        """Regression test: added_at=None must not drop the playlists_tracks row.
+
+        playlists_tracks.added_at is NOT NULL, so binding NULL makes INSERT OR IGNORE
+        silently skip the row after the membership DELETE — losing the track from the
+        playlist. The old f-string code stored the literal 'None'; keep that behavior.
+        """
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        playlist = Playlist("playlist1")
+        playlist.name = "Test Playlist"
+        playlist.owner = "user1"
+        playlist.updated = "2024-01-01"
+        playlist.snapshot_id = "snap1"
+        playlist.raw_tracks = [("track1", None)]
+
+        track1 = Track("track1")
+        track1.name = "Track 1"
+        track1.album_id = "album1"
+        track1.updated = "2024-01-01"
+        track1.artists = []
+        playlist.tracks = [track1]
+
+        with patch("spotfm.spotify.track.Album.get_album"):
+            playlist.sync_to_db(mock_spotify_client)
+
+        conn = sqlite3.connect(str(temp_database))
+        row = conn.execute(
+            "SELECT playlist_id, track_id, added_at FROM playlists_tracks WHERE playlist_id = ?", ("playlist1",)
+        ).fetchone()
+        conn.close()
+
+        assert row == ("playlist1", "track1", "None")

@@ -240,8 +240,10 @@ class Playlist:
         # Insert tracks using raw_tracks to preserve duplicates and added_at dates
         # Use INSERT OR IGNORE in case playlist has same track multiple times
         for track_id, added_at in self.raw_tracks:
+            # added_at column is NOT NULL: bind the string form so a None timestamp keeps its
+            # membership row (as the old f-string 'None' did) instead of being silently skipped
             statements.append(
-                ("INSERT OR IGNORE INTO playlists_tracks VALUES (?, ?, ?)", (self.id, track_id, added_at))
+                ("INSERT OR IGNORE INTO playlists_tracks VALUES (?, ?, ?)", (self.id, track_id, str(added_at)))
             )
         logging.debug(statements)
         sqlite.execute_statements(sqlite.DATABASE, statements)
