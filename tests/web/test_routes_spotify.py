@@ -399,3 +399,25 @@ def test_tracks_sort_by_liked_mixed_rows(authed_client, temp_database, monkeypat
     # desc puts the liked track first
     resp = authed_client.get("/tracks?playlist=none&sort=liked&dir=desc")
     assert resp.text.index("Liked One") < resp.text.index("Plain One")
+
+
+@pytest.mark.unit
+def test_pages_load_resizable_script(authed_client):
+    """base.html loads resizable.js so every table (current and future) is resizable."""
+    for path in ("/", "/tracks", "/playlists", "/duplicates"):
+        resp = authed_client.get(path)
+        assert resp.status_code == 200
+        assert '<script defer src="/static/resizable.js"></script>' in resp.text
+
+
+@pytest.mark.unit
+def test_resizable_js_served(authed_client):
+    resp = authed_client.get("/static/resizable.js")
+    assert resp.status_code == 200
+    assert "col-resize-handle" in resp.text
+    # keyboard-accessible handle + sort-safe clicks + explicit table width on resize
+    assert 'role="separator"' in resp.text
+    assert '"Resize column " + th.textContent.trim()' in resp.text
+    assert "ArrowLeft" in resp.text
+    assert "stopPropagation" in resp.text
+    assert "table.style.width" in resp.text
