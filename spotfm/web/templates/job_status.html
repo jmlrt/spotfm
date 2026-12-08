@@ -3,7 +3,5 @@
   {% include "_job_status_line.html" %}
   <pre id="job-log" class="job-log" style="white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem">{{ job.progress | join('\n') }}{{ '\n' if job.progress else '' }}</pre>
   {% include "_job_result.html" %}
-  {% if job.status.value in ("pending", "running") %}
-  <div id="job-poller" hx-get="/jobs/{{ job.id }}?after={{ job.progress | length }}" hx-trigger="every 2s" hx-swap="none"></div>
-  {% endif %}
+  {% include "_job_poller.html" %}
 </div>

@@ -179,7 +179,7 @@ def test_job_status_page_renders_full_log_and_poller(authed_client):
     # initial log ends with a newline so the first appended poll line doesn't
     # glue onto the last initial line
     assert "line 3\n</pre>" in resp.text
-    assert f'hx-get="/jobs/{job.id}?after=3"' in resp.text
+    assert f'hx-get="/jobs/{job.id}?after_line=3"' in resp.text
 
 
 @pytest.mark.unit
@@ -193,7 +193,7 @@ def test_job_status_poll_appends_only_new_lines(authed_client):
     job.status = JobStatus.RUNNING
     job.progress = ["line 1", "line 2 <b>", "line 3"]
 
-    resp = authed_client.get(f"/jobs/{job.id}?after=1", headers={"HX-Request": "true"})
+    resp = authed_client.get(f"/jobs/{job.id}?after_line=1", headers={"HX-Request": "true"})
     assert resp.status_code == 200
     assert 'hx-swap-oob="beforeend:#job-log"' in resp.text
     assert "line 1" not in resp.text
@@ -201,7 +201,7 @@ def test_job_status_poll_appends_only_new_lines(authed_client):
     assert "line 3" in resp.text
     assert 'id="job-status-line" hx-swap-oob="true"' in resp.text
     assert "🔄 Running… (3 lines)" in resp.text
-    assert f'hx-get="/jobs/{job.id}?after=3"' in resp.text
+    assert f'hx-get="/jobs/{job.id}?after_line=3"' in resp.text
 
 
 @pytest.mark.unit
@@ -215,7 +215,7 @@ def test_job_status_poll_terminal_state_stops_polling(authed_client):
     job.progress = ["line 1"]
     job.result = [("a", "b")]
 
-    resp = authed_client.get(f"/jobs/{job.id}?after=1", headers={"HX-Request": "true"})
+    resp = authed_client.get(f"/jobs/{job.id}?after_line=1", headers={"HX-Request": "true"})
     assert resp.status_code == 200
     assert "hx-get" not in resp.text
     assert "✅ Done" in resp.text

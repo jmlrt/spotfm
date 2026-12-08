@@ -1,0 +1,5 @@
+{% if job.status.value in ("pending", "running") %}
+<div id="job-poller" hx-get="/jobs/{{ job.id }}?after_line={{ job.progress | length }}" hx-trigger="every 2s" hx-swap="none"{% if oob %} hx-swap-oob="true"{% endif %}></div>
+{% else %}
+<div id="job-poller"{% if oob %} hx-swap-oob="true"{% endif %}></div>
+{% endif %}

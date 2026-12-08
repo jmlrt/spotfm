@@ -1,10 +1,6 @@
 {% set oob = true %}
-{% for line in job.progress[after:] %}<span hx-swap-oob="beforeend:#job-log">{{ line }}
+{% for line in job.progress[after_line:] %}<span hx-swap-oob="beforeend:#job-log">{{ line }}
 </span>{% endfor %}
 {% include "_job_status_line.html" %}
 {% include "_job_result.html" %}
-{% if job.status.value in ("pending", "running") %}
-<div id="job-poller" hx-get="/jobs/{{ job.id }}?after={{ job.progress | length }}" hx-trigger="every 2s" hx-swap="none" hx-swap-oob="true"></div>
-{% else %}
-<div id="job-poller" hx-swap-oob="true"></div>
-{% endif %}
+{% include "_job_poller.html" %}

@@ -331,7 +331,7 @@ async def start_discover(request: Request):
 
 
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
-async def job_status(request: Request, job_id: str, after: int = Query(default=0, ge=0)):
+async def job_status(request: Request, job_id: str, after_line: int = Query(default=0, ge=0)):
     job = get_job(job_id)
     if job is None:
         return HTMLResponse("<p>Job not found</p>", status_code=404)
@@ -342,7 +342,7 @@ async def job_status(request: Request, job_id: str, after: int = Query(default=0
         return templates.TemplateResponse(
             request,
             "job_status_poll.html",
-            context={"job": job, "JobStatus": JobStatus, "after": after},
+            context={"job": job, "JobStatus": JobStatus, "after_line": after_line},
         )
     return templates.TemplateResponse(request, "job_page.html", context={"job": job, "JobStatus": JobStatus})
 

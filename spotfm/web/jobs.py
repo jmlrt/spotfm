@@ -2,9 +2,8 @@ import asyncio
 import logging
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from types import SimpleNamespace
 
 
 class JobStatus(StrEnum):
@@ -49,7 +48,7 @@ def get_job(job_id: str) -> Job | None:
     return _jobs.get(job_id)
 
 
-def snapshot_job(job: Job):
+def snapshot_job(job: Job) -> Job:
     """Consistent copy of a job's mutable state for rendering.
 
     Progress appends happen on the worker thread under _progress_lock; reading
@@ -57,14 +56,7 @@ def snapshot_job(job: Job):
     was never sent, or flip status before the final entries are rendered.
     """
     with _progress_lock:
-        return SimpleNamespace(
-            id=job.id,
-            name=job.name,
-            status=job.status,
-            progress=list(job.progress),
-            result=job.result,
-            error=job.error,
-        )
+        return replace(job, progress=list(job.progress))
 
 
 def reset_jobs():
