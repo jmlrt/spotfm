@@ -347,7 +347,8 @@ class Track:
             # Try new schema first (with lifecycle and liked columns)
             result = sqlite.select_db(
                 sqlite.DATABASE,
-                f"SELECT name, updated_at, created_at, last_seen_at, liked, liked_at FROM tracks WHERE id == '{self.id}'",
+                "SELECT name, updated_at, created_at, last_seen_at, liked, liked_at FROM tracks WHERE id == ?",
+                (self.id,),
             ).fetchone()
             if result:
                 self.name, self.updated, self.created_at, self.last_seen_at, liked, liked_at = result
@@ -358,7 +359,7 @@ class Track:
             if "no such column" in str(e).lower():
                 logging.debug("Lifecycle columns not found, using old schema")
                 result = sqlite.select_db(
-                    sqlite.DATABASE, f"SELECT name, updated_at FROM tracks WHERE id == '{self.id}'"
+                    sqlite.DATABASE, "SELECT name, updated_at FROM tracks WHERE id == ?", (self.id,)
                 ).fetchone()
                 if result:
                     self.name, self.updated = result
@@ -374,7 +375,7 @@ class Track:
             return False
         try:
             self.album_id = sqlite.select_db(
-                sqlite.DATABASE, f"SELECT album_id FROM albums_tracks WHERE track_id == '{self.id}'"
+                sqlite.DATABASE, "SELECT album_id FROM albums_tracks WHERE track_id == ?", (self.id,)
             ).fetchone()[0]
         except TypeError:
             logging.debug("Album mapping not found for track %s", self.id)
@@ -384,7 +385,7 @@ class Track:
         self.album = album.name
         self.release_date = album.release_date
         results = sqlite.select_db(
-            sqlite.DATABASE, f"SELECT artist_id FROM tracks_artists WHERE track_id == '{self.id}'"
+            sqlite.DATABASE, "SELECT artist_id FROM tracks_artists WHERE track_id == ?", (self.id,)
         ).fetchall()
         self.artists_id = [col[0] for col in results]
         self.artists = [Artist.get_artist(id, client) for id in self.artists_id]
@@ -421,7 +422,7 @@ class Track:
         logging.info("Syncing track %s to database", self.id)
         # Remove redundant Album.get_album() call
         # Album should already be synced by Track.get_tracks()
-        queries = []
+        statements = []
 
         # Check if lifecycle columns exist (cached per-database after first check)
         has_lifecycle = _get_lifecycle_columns_flag()
@@ -448,24 +449,26 @@ class Track:
             last_seen = str(date.today())
             liked = 1 if getattr(self, "liked", 0) else 0
             liked_at = getattr(self, "liked_at", None)
-            liked_at_val = f"'{liked_at}'" if liked_at else "NULL"
-            queries.append(
-                f"INSERT OR REPLACE INTO tracks (id, name, updated_at, created_at, last_seen_at, liked, liked_at) VALUES "
-                f"('{self.id}', '{self.name}', '{self.updated}', "
-                f"COALESCE((SELECT created_at FROM tracks WHERE id = '{self.id}'), '{created}'), "
-                f"'{last_seen}', "
-                f"COALESCE((SELECT liked FROM tracks WHERE id = '{self.id}'), {liked}), "
-                f"COALESCE((SELECT liked_at FROM tracks WHERE id = '{self.id}'), {liked_at_val}))"
+            statements.append(
+                (
+                    "INSERT OR REPLACE INTO tracks (id, name, updated_at, created_at, last_seen_at, liked, liked_at) VALUES "
+                    "(?, ?, ?, "
+                    "COALESCE((SELECT created_at FROM tracks WHERE id = ?), ?), "
+                    "?, "
+                    "COALESCE((SELECT liked FROM tracks WHERE id = ?), ?), "
+                    "COALESCE((SELECT liked_at FROM tracks WHERE id = ?), ?))",
+                    (self.id, self.name, self.updated, self.id, created, last_seen, self.id, liked, self.id, liked_at),
+                )
             )
         else:
             # Old schema without lifecycle tracking
-            queries.append(f"INSERT OR IGNORE INTO tracks VALUES ('{self.id}', '{self.name}', '{self.updated}')")
+            statements.append(("INSERT OR IGNORE INTO tracks VALUES (?, ?, ?)", (self.id, self.name, self.updated)))
 
-        queries.append(f"INSERT OR IGNORE INTO albums_tracks VALUES ('{self.album_id}', '{self.id}')")
+        statements.append(("INSERT OR IGNORE INTO albums_tracks VALUES (?, ?)", (self.album_id, self.id)))
         for artist in self.artists:
-            queries.append(f"INSERT OR IGNORE INTO tracks_artists VALUES ('{self.id}', '{artist.id}')")
-        logging.debug(queries)
-        sqlite.query_db(sqlite.DATABASE, queries)
+            statements.append(("INSERT OR IGNORE INTO tracks_artists VALUES (?, ?)", (self.id, artist.id)))
+        logging.debug(statements)
+        sqlite.execute_statements(sqlite.DATABASE, statements)
         logging.info(f"Track {self.id} added to db")
 
     def is_orphaned(self):
@@ -481,7 +484,7 @@ class Track:
             bool: True if track exists in DB but not in any playlists_tracks entry
         """
         result = sqlite.select_db(
-            sqlite.DATABASE, f"SELECT COUNT(*) FROM playlists_tracks WHERE track_id = '{self.id}'"
+            sqlite.DATABASE, "SELECT COUNT(*) FROM playlists_tracks WHERE track_id = ?", (self.id,)
         ).fetchone()
         return result[0] == 0
 

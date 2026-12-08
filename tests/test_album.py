@@ -561,3 +561,26 @@ class TestAlbumGetAlbums:
         # Should only call API for album2 (album1 is cached)
         assert mock_spotify_client.album.call_count == 1
         mock_spotify_client.album.assert_called_with("album2", market="FR")
+
+
+@pytest.mark.unit
+class TestParameterizedQueries:
+    """Regression tests for issue #65: values must be bound as parameters, never interpolated into SQL."""
+
+    def test_sync_and_update_from_db_with_quotes(self, temp_database, temp_cache_dir, monkeypatch):
+        """Album id/name with quotes round-trips through sync_to_db and update_from_db."""
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "CACHE_DIR", temp_cache_dir)
+
+        album = Album("album'1")
+        album.name = "It's an Album"
+        album.release_date = "2024-01-01"
+        album.updated = "2024-01-01"
+        album.artists = []
+
+        album.sync_to_db()
+
+        loaded = Album("album'1")
+        assert loaded.update_from_db() is True
+        assert loaded.name == "It's an Album"
+        assert loaded.release_date == "2024-01-01"

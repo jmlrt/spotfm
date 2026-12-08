@@ -97,13 +97,13 @@ class Album:
     def update_from_db(self, client=None, hydrate_artists=True):
         try:
             self.name, self.release_date, self.updated = sqlite.select_db(
-                sqlite.DATABASE, f"SELECT name, release_date, updated_at FROM albums WHERE id == '{self.id}'"
+                sqlite.DATABASE, "SELECT name, release_date, updated_at FROM albums WHERE id == ?", (self.id,)
             ).fetchone()
         except TypeError:
             logging.debug("Album ID %s not found in database", self.id)
             return False
         results = sqlite.select_db(
-            sqlite.DATABASE, f"SELECT artist_id FROM albums_artists WHERE album_id == '{self.id}'"
+            sqlite.DATABASE, "SELECT artist_id FROM albums_artists WHERE album_id == ?", (self.id,)
         ).fetchall()
         self.artists_id = [col[0] for col in results]
         if hydrate_artists:
@@ -123,11 +123,14 @@ class Album:
 
     def sync_to_db(self):
         logging.info("Syncing album %s to database", self.id)
-        queries = []
-        queries.append(
-            f"INSERT OR IGNORE INTO albums VALUES ('{self.id}', '{self.name}', '{self.release_date}', '{self.updated}')"
+        statements = []
+        statements.append(
+            (
+                "INSERT OR IGNORE INTO albums VALUES (?, ?, ?, ?)",
+                (self.id, self.name, self.release_date, self.updated),
+            )
         )
         for artist in self.artists:
-            queries.append(f"INSERT OR IGNORE INTO albums_artists VALUES ('{self.id}', '{artist.id}')")
-        logging.debug(queries)
-        sqlite.query_db(sqlite.DATABASE, queries)
+            statements.append(("INSERT OR IGNORE INTO albums_artists VALUES (?, ?)", (self.id, artist.id)))
+        logging.debug(statements)
+        sqlite.execute_statements(sqlite.DATABASE, statements)
