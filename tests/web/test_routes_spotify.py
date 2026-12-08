@@ -160,21 +160,64 @@ def test_job_status_found(authed_client, monkeypatch):
 
 
 @pytest.mark.unit
-def test_job_status_log_auto_scrolls_to_tail(authed_client):
-    """The job log <pre> must be pinned to the latest line: the template marks it
-    with a job-log class and emits a script that scrolls it to the bottom (runs on
-    load and re-runs on every htmx swap while the job is running)."""
+def test_job_status_page_renders_full_log_and_poller(authed_client):
+    """Full page: the whole log in a full-height <pre> (no max-height box, no
+    auto-scroll script) plus a poller carrying the line count as its after-cursor."""
     from spotfm.web.jobs import JobStatus, create_job
 
     job = create_job("test-job")
     job.status = JobStatus.RUNNING
     job.progress = ["line 1", "line 2", "line 3"]
 
-    resp = authed_client.get(f"/jobs/{job.id}", headers={"HX-Request": "true"})
+    resp = authed_client.get(f"/jobs/{job.id}")
     assert resp.status_code == 200
-    assert "job-log" in resp.text
-    assert "scrollTop" in resp.text
-    assert "scrollHeight" in resp.text
+    assert '<pre id="job-log"' in resp.text
+    assert "max-height" not in resp.text
+    assert "scrollTop" not in resp.text
+    for line in job.progress:
+        assert line in resp.text
+    assert f'hx-get="/jobs/{job.id}?after=3"' in resp.text
+
+
+@pytest.mark.unit
+def test_job_status_poll_appends_only_new_lines(authed_client):
+    """htmx poll: the response carries only the lines past the cursor (oob-appended
+    to #job-log, HTML-escaped), an oob status line with the running line count,
+    and a re-armed poller with the advanced cursor."""
+    from spotfm.web.jobs import JobStatus, create_job
+
+    job = create_job("test-job")
+    job.status = JobStatus.RUNNING
+    job.progress = ["line 1", "line 2 <b>", "line 3"]
+
+    resp = authed_client.get(f"/jobs/{job.id}?after=1", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    assert 'hx-swap-oob="beforeend:#job-log"' in resp.text
+    assert "line 1" not in resp.text
+    assert "line 2 &lt;b&gt;" in resp.text
+    assert "line 3" in resp.text
+    assert 'id="job-status-line" hx-swap-oob="true"' in resp.text
+    assert "🔄 Running… (3 lines)" in resp.text
+    assert f'hx-get="/jobs/{job.id}?after=3"' in resp.text
+
+
+@pytest.mark.unit
+def test_job_status_poll_terminal_state_stops_polling(authed_client):
+    """Terminal poll: no hx-get remains (polling stops), oob status shows Done,
+    and the dupe-names result link arrives via oob."""
+    from spotfm.web.jobs import JobStatus, create_job
+
+    job = create_job("dupe-names")
+    job.status = JobStatus.DONE
+    job.progress = ["line 1"]
+    job.result = [("a", "b")]
+
+    resp = authed_client.get(f"/jobs/{job.id}?after=1", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    assert "hx-get" not in resp.text
+    assert "✅ Done" in resp.text
+    assert 'id="job-poller" hx-swap-oob="true"' in resp.text
+    assert "1 pair(s) found" in resp.text
 
 
 @pytest.mark.unit

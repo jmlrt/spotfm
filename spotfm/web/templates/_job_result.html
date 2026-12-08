@@ -1,0 +1,9 @@
+<p id="job-result"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if job.status.value == "done" and job.name == "dupe-names" %}
+    {% if job.result %}
+    {{ job.result | length }} pair(s) found. <a href="/duplicates/names">View results →</a>
+    {% else %}
+    No similar pairs found.
+    {% endif %}
+  {% endif %}
+</p>
