@@ -2,7 +2,7 @@ import asyncio
 import logging
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 
@@ -46,6 +46,17 @@ def create_job(name: str) -> Job:
 
 def get_job(job_id: str) -> Job | None:
     return _jobs.get(job_id)
+
+
+def snapshot_job(job: Job) -> Job:
+    """Consistent copy of a job's mutable state for rendering.
+
+    Progress appends happen on the worker thread under _progress_lock; reading
+    progress and status separately could advance a poll cursor past a line that
+    was never sent, or flip status before the final entries are rendered.
+    """
+    with _progress_lock:
+        return replace(job, progress=list(job.progress))
 
 
 def reset_jobs():

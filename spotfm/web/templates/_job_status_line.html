@@ -1,0 +1,8 @@
+<p id="job-status-line"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <strong>{{ job.name }}</strong> —
+  {% if job.status.value == "pending" %}⏳ Pending…
+  {% elif job.status.value == "running" %}🔄 Running… ({{ job.progress | length }} lines)
+  {% elif job.status.value == "done" %}✅ Done
+  {% else %}❌ Failed: {{ job.error }}
+  {% endif %}
+</p>
