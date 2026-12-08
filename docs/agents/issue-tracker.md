@@ -2,6 +2,10 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+## When the agent runs in a sandbox
+
+Agent sandboxes often block `gh`'s credential files and expose only a read-only GitHub connector (writes return 403). In that case: use the connector for reads, and stage the exact `gh issue/pr edit|comment` command for the user to run outside the sandbox.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title \"...\" --body \"...\"`. Use a heredoc for multi-line bodies.
