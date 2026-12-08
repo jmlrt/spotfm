@@ -25,6 +25,10 @@
     table.style.width = table.getBoundingClientRect().width + "px";
   }
 
+  function ensureFixed(table) {
+    if (table.style.tableLayout !== "fixed") snapshotWidths(table);
+  }
+
   function applyWidth(table, th, w) {
     var prev = th.getBoundingClientRect().width;
     th.style.width = w + "px";
@@ -37,7 +41,7 @@
     handle.className = "col-resize-handle";
     handle.setAttribute("role", "separator");
     handle.setAttribute("aria-orientation", "vertical");
-    handle.setAttribute("aria-label", "Resize column");
+    handle.setAttribute("aria-label", "Resize column " + th.textContent.trim());
     th.appendChild(handle);
 
     // A click after a drag would bubble to th[data-col] and trigger sorting
@@ -54,7 +58,7 @@
     handle.addEventListener("pointerdown", function (e) {
       e.preventDefault();
       handle.setPointerCapture(e.pointerId);
-      if (table.style.tableLayout !== "fixed") snapshotWidths(table);
+      ensureFixed(table);
       var startX = e.clientX;
       var startWidth = th.getBoundingClientRect().width;
 
@@ -76,7 +80,7 @@
     handle.addEventListener("keydown", function (e) {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault();
-      if (table.style.tableLayout !== "fixed") snapshotWidths(table);
+      ensureFixed(table);
       var delta = e.key === "ArrowRight" ? KEY_STEP : -KEY_STEP;
       applyWidth(table, th, Math.max(MIN_WIDTH, th.getBoundingClientRect().width + delta));
     });
