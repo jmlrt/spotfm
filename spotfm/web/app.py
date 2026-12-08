@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import logging
+from asyncio import CancelledError
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -46,9 +48,16 @@ def create_app(config_file=None):
         regularly; hourly leaves comfortable headroom at ~25 plays/hour.
         """
         while True:
-            if get_running_job("sync-plays") is None:
-                job = create_job("sync-plays")
-                spawn_job(job, plays_module.sync_plays, app.state.spotify_client.client)
+            try:
+                if get_running_job("sync-plays") is None:
+                    job = create_job("sync-plays")
+                    spawn_job(job, plays_module.sync_plays, app.state.spotify_client.client)
+            except CancelledError:
+                raise
+            except Exception:
+                # A dead poll loop silently loses plays (Spotify keeps only ~50 recent),
+                # so log and keep polling on the next interval
+                logging.exception("Plays poll iteration failed; continuing after interval")
             await asyncio.sleep(interval)
 
     @asynccontextmanager
@@ -62,6 +71,10 @@ def create_app(config_file=None):
         app.state.plays_poll_task = asyncio.create_task(_plays_poll_loop(app, poll_interval))
         yield
         app.state.plays_poll_task.cancel()
+        # Await the cancelled task so its CancelledError is retrieved (no
+        # "Task exception was never retrieved" noise) and shutdown is clean
+        with contextlib.suppress(CancelledError):
+            await app.state.plays_poll_task
 
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(BasicAuthMiddleware, api_key=api_key)

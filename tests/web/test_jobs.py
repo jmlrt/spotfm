@@ -137,6 +137,26 @@ async def test_spawn_job_failure_marks_job_failed():
 
 
 @pytest.mark.unit
+def test_spawn_job_marks_job_failed_when_scheduling_raises():
+    """If task scheduling itself fails, the job must not stay PENDING — get_running_job
+    would treat the orphan as running and block every future spawn of this job name."""
+    import asyncio
+    import unittest.mock as mock
+
+    from spotfm.web.jobs import JobStatus, create_job, get_running_job, spawn_job
+
+    job = create_job("scheduling-fail-test")
+    with (
+        mock.patch.object(asyncio, "create_task", side_effect=RuntimeError("no running loop")),
+        pytest.raises(RuntimeError, match="no running loop"),
+    ):
+        spawn_job(job, lambda: None)
+    assert job.status == JobStatus.FAILED
+    assert "no running loop" in job.error
+    assert get_running_job("scheduling-fail-test") is None
+
+
+@pytest.mark.unit
 def test_create_job_prunes_old_completed_jobs(monkeypatch):
     """Completed jobs are capped; the newest are kept, the oldest are dropped."""
     from spotfm.web.jobs import JobStatus, _jobs, create_job, get_job
