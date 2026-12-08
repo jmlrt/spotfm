@@ -138,10 +138,13 @@ class TestGetPlaylistsForTrack:
     def test_track_id_with_quote(self, populated_db, monkeypatch):
         """Regression test for #65: a track id containing a quote must be bound, not interpolated."""
         monkeypatch.setattr(utils, "DATABASE", populated_db)
-        sqlite.query_db(
+        sqlite.execute_statements(
             populated_db,
             [
-                "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES ('playlist1', 'track''1', '2024-01-01T00:00:00Z')"
+                (
+                    "INSERT INTO playlists_tracks (playlist_id, track_id, added_at) VALUES (?, ?, ?)",
+                    ("playlist1", "track'1", "2024-01-01T00:00:00Z"),
+                )
             ],
         )
 
