@@ -334,3 +334,73 @@ def test_import_history_calls_importer(capsys, monkeypatch, cli_config, tmp_path
 
     assert seen["path"] == str(export)
     assert "Read 12 plays" in capsys.readouterr().out
+
+
+@pytest.mark.unit
+class TestCommandFlagScoping:
+    """Flags must be rejected with exit code 2 when used with commands that don't take them."""
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["spotify", "count-tracks", "--window", "30"],
+            ["spotify", "count-tracks", "--page", "2"],
+            ["spotify", "count-tracks", "--period", "7"],
+            ["spotify", "count-tracks", "-s", "3"],
+            ["spotify", "count-tracks", "--period-minimum", "2"],
+            ["spotify", "count-tracks", "-i"],
+            ["spotify", "update-playlists", "--window", "30"],
+            ["spotify", "update-playlists", "-t", "90"],
+            ["spotify", "count-tracks", "--log-counts"],
+            ["spotify", "sync-plays", "-f", "somefile.json"],
+            ["spotify", "sync-plays", "--genre", "rock"],
+            ["spotify", "sync-plays", "-o", "out.csv"],
+            ["spotify", "find-duplicate-ids", "--window", "30"],
+            ["spotify", "update-liked", "--page", "2"],
+            ["spotify", "count-tracks", "--start-date", "2020-01-01"],
+        ],
+    )
+    def test_unrelated_flag_rejected(self, argv):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.build_parser().parse_args(argv)
+        assert exc_info.value.code == 2
+
+    @pytest.mark.parametrize(
+        "argv,checks",
+        [
+            (
+                ["spotify", "plays-feed", "--window", "30", "--page", "2"],
+                {"command": "plays-feed", "window": "30", "page": 2},
+            ),
+            (["spotify", "recent-plays", "--period", "7"], {"command": "recent-plays", "period": 7}),
+            (
+                ["spotify", "recent-plays", "-s", "3", "--period-minimum", "2", "-i"],
+                {"command": "recent-plays", "plays_minimum": 3, "period_minimum": 2, "interactive": True},
+            ),
+            (["spotify", "import-history", "-f", "x.json"], {"command": "import-history", "file": "x.json"}),
+            (
+                ["spotify", "update-playlists", "--log-counts", "-p", "pl1"],
+                {"command": "update-playlists", "log_counts": True, "playlists": ["pl1"]},
+            ),
+            (["spotify", "find-duplicate-names", "-t", "90"], {"command": "find-duplicate-names", "threshold": 90}),
+            (
+                ["spotify", "find-tracks", "--genre", "rock", "--start-date", "2020-01-01", "-o", "o.csv"],
+                {"command": "find-tracks", "genre": "rock", "start_date": "2020-01-01", "output": "o.csv"},
+            ),
+            (
+                ["spotify", "remove-tracks-from-playlist", "-p", "pl1", "-f", "rm.txt"],
+                {"command": "remove-tracks-from-playlist"},
+            ),
+            (["spotify", "count-tracks"], {"command": "count-tracks"}),
+            (["spotify", "sync-plays"], {"command": "sync-plays"}),
+        ],
+    )
+    def test_valid_combos_still_parse(self, argv, checks):
+        args = cli.build_parser().parse_args(argv)
+        for key, expected in checks.items():
+            assert getattr(args, key) == expected
+
+    def test_unknown_command_rejected(self):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.build_parser().parse_args(["spotify", "not-a-command"])
+        assert exc_info.value.code == 2
