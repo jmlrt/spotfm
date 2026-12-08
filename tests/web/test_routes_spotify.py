@@ -415,3 +415,8 @@ def test_resizable_js_served(authed_client):
     resp = authed_client.get("/static/resizable.js")
     assert resp.status_code == 200
     assert "col-resize-handle" in resp.text
+    # keyboard-accessible handle + sort-safe clicks + explicit table width on resize
+    assert 'role="separator"' in resp.text
+    assert "ArrowLeft" in resp.text
+    assert "stopPropagation" in resp.text
+    assert "table.style.width" in resp.text
