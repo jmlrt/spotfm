@@ -72,7 +72,14 @@ _background_tasks: set[asyncio.Task] = set()
 
 def spawn_job(job: Job, fn, *args, **kwargs) -> asyncio.Task:
     """Schedule run_job as a tracked background task and return it."""
-    task = asyncio.create_task(run_job(job, fn, *args, **kwargs))
+    try:
+        task = asyncio.create_task(run_job(job, fn, *args, **kwargs))
+    except Exception as e:
+        # Never leave an unscheduled job PENDING: get_running_job would treat the
+        # orphan as running and block every future spawn of this job name
+        job.error = str(e)
+        job.status = JobStatus.FAILED
+        raise
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return task
