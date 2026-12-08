@@ -8,7 +8,7 @@ from fastapi.templating import Jinja2Templates
 from spotfm import utils
 from spotfm.spotify import dupes as spotify_dupes
 from spotfm.spotify import misc as spotify_misc
-from spotfm.web.jobs import JobStatus, create_job, get_job, get_latest_job, get_running_job, spawn_job
+from spotfm.web.jobs import JobStatus, create_job, get_job, get_latest_job, get_running_job, snapshot_job, spawn_job
 from spotfm.web.pagination import make_sort_url, paginate, pagination_base_url, sort_indicator
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
@@ -335,6 +335,7 @@ async def job_status(request: Request, job_id: str, after: int = Query(default=0
     job = get_job(job_id)
     if job is None:
         return HTMLResponse("<p>Job not found</p>", status_code=404)
+    job = snapshot_job(job)  # one frozen snapshot: progress, cursor and status can't diverge mid-render
     if request.headers.get("HX-Request") == "true":
         # Append-only poll: return only the lines past the client's cursor plus
         # out-of-band swaps for the status line, result, and poller cursor.

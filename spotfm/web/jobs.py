@@ -4,6 +4,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import SimpleNamespace
 
 
 class JobStatus(StrEnum):
@@ -46,6 +47,24 @@ def create_job(name: str) -> Job:
 
 def get_job(job_id: str) -> Job | None:
     return _jobs.get(job_id)
+
+
+def snapshot_job(job: Job):
+    """Consistent copy of a job's mutable state for rendering.
+
+    Progress appends happen on the worker thread under _progress_lock; reading
+    progress and status separately could advance a poll cursor past a line that
+    was never sent, or flip status before the final entries are rendered.
+    """
+    with _progress_lock:
+        return SimpleNamespace(
+            id=job.id,
+            name=job.name,
+            status=job.status,
+            progress=list(job.progress),
+            result=job.result,
+            error=job.error,
+        )
 
 
 def reset_jobs():

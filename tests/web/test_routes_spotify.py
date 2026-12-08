@@ -176,6 +176,9 @@ def test_job_status_page_renders_full_log_and_poller(authed_client):
     assert "scrollTop" not in resp.text
     for line in job.progress:
         assert line in resp.text
+    # initial log ends with a newline so the first appended poll line doesn't
+    # glue onto the last initial line
+    assert "line 3\n</pre>" in resp.text
     assert f'hx-get="/jobs/{job.id}?after=3"' in resp.text
 
 

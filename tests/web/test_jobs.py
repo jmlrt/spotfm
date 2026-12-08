@@ -28,6 +28,27 @@ def test_get_job_missing():
 
 
 @pytest.mark.unit
+def test_snapshot_job_returns_consistent_copy():
+    """snapshot_job freezes progress/status/result under the progress lock, so a
+    render can't advance a poll cursor past a line that was never sent. The copy
+    must be detached: later appends to the job must not leak into the snapshot."""
+    from spotfm.web.jobs import JobStatus, create_job, snapshot_job
+
+    job = create_job("snap-test")
+    job.status = JobStatus.RUNNING
+    job.progress = ["line 1", "line 2"]
+
+    snap = snapshot_job(job)
+    assert snap.progress == ["line 1", "line 2"]
+    assert snap.status == JobStatus.RUNNING
+
+    job.progress.append("line 3")
+    job.status = JobStatus.DONE
+    assert snap.progress == ["line 1", "line 2"]
+    assert snap.status == JobStatus.RUNNING
+
+
+@pytest.mark.unit
 def test_get_running_job():
     from spotfm.web.jobs import JobStatus, create_job, get_running_job
 
