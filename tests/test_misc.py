@@ -576,6 +576,29 @@ class TestListPlaylistsWithTrackCounts:
 
 
 @pytest.mark.unit
+class TestListPlaylists:
+    def test_returns_id_name_rows_ordered_by_name(self, temp_database, monkeypatch):
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        conn = sqlite3.connect(temp_database)
+        cursor = conn.cursor()
+        cursor.executemany(
+            "INSERT INTO playlists (id, name, owner, updated_at) VALUES (?, ?, ?, ?)",
+            [("p2", "b-list", "me", "2026-01-01"), ("p1", "A-list", "me", "2026-01-01")],
+        )
+        conn.commit()
+        conn.close()
+
+        # Case-insensitive name ordering, (id, name) tuple shape for dropdowns
+        assert misc.list_playlists() == [("p1", "A-list"), ("p2", "b-list")]
+
+    def test_empty_database(self, temp_database, monkeypatch):
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        assert misc.list_playlists() == []
+
+
+@pytest.mark.unit
 class TestRemoveTracksFromFile:
     """Tests for remove_tracks_from_file function."""
 

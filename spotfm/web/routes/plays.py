@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from spotfm import sqlite
+from spotfm.spotify import misc as spotify_misc
 from spotfm.spotify import plays as plays_module
 from spotfm.web.jobs import JobStatus, create_job, get_latest_job, get_running_job, spawn_job
 from spotfm.web.pagination import PAGE_SIZE, page_window, pagination_base_url
@@ -22,6 +23,11 @@ def _form_int(value):
     return int(text) if text.isdigit() else None
 
 
+def _form_str(value):
+    text = value.strip() if isinstance(value, str) else ""
+    return text or None
+
+
 def _plays_context(request: Request, config: dict, **extra):
     # Newest play by played_at_ms, not MAX(played_at): text sort breaks when import
     # (second-precision "...00Z") and polled (ms-precision "...00.500Z") timestamps mix
@@ -37,7 +43,6 @@ def _plays_context(request: Request, config: dict, **extra):
         "cfg": config.get("plays", {}),
         "sync_job": get_latest_job("sync-plays"),
         "JobStatus": JobStatus,
-        "defaults": plays_module.resolve_filters(config),
     }
     context.update(extra)
     return context
@@ -73,7 +78,16 @@ async def plays_log_page(request: Request, window: str = "7", page: int = Query(
 @router.get("/plays/frequent", response_class=HTMLResponse)
 async def plays_frequent_page(request: Request):
     config = request.app.state.config
-    return templates.TemplateResponse(request, "plays_frequent.html", context=_plays_context(request, config))
+    return templates.TemplateResponse(
+        request,
+        "plays_frequent.html",
+        context=_plays_context(
+            request,
+            config,
+            form_values={**plays_module.resolve_filters(config), "playlist_id": None},
+            playlists=spotify_misc.list_playlists(),
+        ),
+    )
 
 
 @router.post("/plays/frequent", response_class=HTMLResponse)
@@ -86,18 +100,36 @@ async def plays_frequent_query(request: Request):
         plays_minimum=_form_int(form.get("plays_minimum")),
         period_minimum=_form_int(form.get("period_minimum")),
     )
+    playlist_id = _form_str(form.get("playlist_id"))
+    playlists = spotify_misc.list_playlists()
+    # Pre-fill the form with the submitted values so the filters stay iterable
+    # from the results view (the form renders above the results table)
+    form_values = {**filters, "playlist_id": playlist_id}
 
     try:
-        tracks = plays_module.recent_plays(**filters)
+        tracks = plays_module.recent_plays(**filters, playlist_id=playlist_id)
     except ValueError as exc:
         # e.g. period=0 or an absurdly large period from a hand-crafted POST —
         # show the form again with the error instead of an uncaught 500
         return templates.TemplateResponse(
             request,
             "plays_frequent.html",
-            context=_plays_context(request, config, state=_FORM_CONTEXT, error=str(exc)),
+            context=_plays_context(
+                request,
+                config,
+                state=_FORM_CONTEXT,
+                error=str(exc),
+                form_values=form_values,
+                playlists=playlists,
+            ),
         )
     # recent_plays() already returns rows ordered by period_plays DESC
+
+    # Batch-fetch the playlist names for the result rows (1 query per ≤900 tracks)
+    names_by_track = plays_module.track_playlist_names(t["id"] for t in tracks)
+    for track in tracks:
+        track["playlists"] = names_by_track.get(track["id"], [])
+    selected_playlist_name = next((name for pid, name in playlists if pid == playlist_id), None)
 
     return templates.TemplateResponse(
         request,
@@ -108,6 +140,9 @@ async def plays_frequent_query(request: Request):
             state="results",
             tracks=tracks,
             period=filters["period"],
+            form_values=form_values,
+            playlists=playlists,
+            selected_playlist_name=selected_playlist_name,
         ),
     )
 

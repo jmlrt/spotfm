@@ -877,6 +877,14 @@ def list_playlists_with_track_counts():
     return sqlite.select_db(sqlite.DATABASE, query).fetchall()
 
 
+def list_playlists():
+    """All playlists as (id, name) rows ordered by name — for filter dropdowns.
+
+    Pure local query, no API calls.
+    """
+    return sqlite.query_db_select(sqlite.DATABASE, "SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE")
+
+
 NO_PLAYLIST_PATTERN = "none"
 """Sentinel playlist_patterns value selecting tracks that are in zero playlists."""
 

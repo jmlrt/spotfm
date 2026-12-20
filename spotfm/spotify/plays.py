@@ -200,7 +200,10 @@ def resolve_filters(config=None, period=None, plays_minimum=None, period_minimum
 
 
 def recent_plays(
-    period=DEFAULT_PERIOD_DAYS, plays_minimum=DEFAULT_PLAYS_MINIMUM, period_minimum=DEFAULT_PERIOD_MINIMUM
+    period=DEFAULT_PERIOD_DAYS,
+    plays_minimum=DEFAULT_PLAYS_MINIMUM,
+    period_minimum=DEFAULT_PERIOD_MINIMUM,
+    playlist_id=None,
 ):
     """Tracks played often enough to be worth reviewing, from the local plays table.
 
@@ -208,9 +211,10 @@ def recent_plays(
         period: Window in days for the period count
         plays_minimum: Minimum total plays (all stored history) to include
         period_minimum: Minimum plays within the period window (None = no filter)
+        playlist_id: Only include tracks present in this playlist (None = all tracks)
 
     Returns:
-        List of dicts: artist, title, period_plays, total_plays, url — ordered by
+        List of dicts: id, artist, title, period_plays, total_plays, url — ordered by
         period_plays descending. Pure local query, no API calls.
 
     Raises:
@@ -224,10 +228,13 @@ def recent_plays(
                COUNT(*) AS total_plays,
                SUM(CASE WHEN played_at_ms >= ? THEN 1 ELSE 0 END) AS period_plays
         FROM plays
-        GROUP BY track_id
-        HAVING total_plays >= ?
     """
-    params = [cutoff_ms, plays_minimum]
+    params = [cutoff_ms]
+    if playlist_id:
+        query += " WHERE track_id IN (SELECT track_id FROM playlists_tracks WHERE playlist_id = ?)"
+        params.append(playlist_id)
+    query += " GROUP BY track_id HAVING total_plays >= ?"
+    params.append(plays_minimum)
     if period_minimum is not None:
         query += " AND period_plays >= ?"
         params.append(period_minimum)
@@ -235,6 +242,7 @@ def recent_plays(
     rows = sqlite.query_db_select(sqlite.DATABASE, query, tuple(params))
     return [
         {
+            "id": track_id,
             "artist": artists,
             "title": name,
             "period_plays": period_plays,
@@ -243,6 +251,37 @@ def recent_plays(
         }
         for track_id, name, artists, total_plays, period_plays in rows
     ]
+
+
+# Chunk size for IN-clause placeholders in track_playlist_names: far below
+# SQLite's bound-variable limit (999 in old builds, 32766 in current ones)
+_PLAYLIST_NAMES_CHUNK = 900
+
+
+def track_playlist_names(track_ids):
+    """Map track_id -> list of names of the playlists containing that track.
+
+    Names are sorted case-insensitively; tracks in no playlist are absent from
+    the returned dict. Batched IN-clause queries (placeholders are structural
+    SQL, values stay bound), chunked to stay below SQLite's variable limit.
+    Pure local query, no API calls.
+    """
+    names = {}
+    ids = list(dict.fromkeys(track_ids))
+    for start in range(0, len(ids), _PLAYLIST_NAMES_CHUNK):
+        chunk = ids[start : start + _PLAYLIST_NAMES_CHUNK]
+        placeholders = ",".join("?" * len(chunk))
+        rows = sqlite.query_db_select(
+            sqlite.DATABASE,
+            "SELECT pt.track_id, p.name FROM playlists_tracks pt"
+            " JOIN playlists p ON p.id = pt.playlist_id"
+            f" WHERE pt.track_id IN ({placeholders})"
+            " ORDER BY p.name COLLATE NOCASE",
+            tuple(chunk),
+        )
+        for track_id, name in rows:
+            names.setdefault(track_id, []).append(name)
+    return names
 
 
 def play_feed(window=DEFAULT_FEED_WINDOW, page=1, page_size=FEED_PAGE_SIZE):
