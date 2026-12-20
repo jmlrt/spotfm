@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from spotfm import sqlite, utils
+from spotfm.spotify.ratelimit import call_with_429_backoff
 
 PLAYS_PAGE_SIZE = 50  # GET /me/player/recently-played documented max per call
 DEFAULT_PERIOD_DAYS = 90
@@ -155,7 +156,7 @@ def sync_plays(client):
     kwargs = {"limit": PLAYS_PAGE_SIZE}
     if after is not None:
         kwargs["after"] = after
-    response = client.current_user_recently_played(**kwargs)
+    response = call_with_429_backoff(client.current_user_recently_played, **kwargs)
     items = response.get("items", []) if response else []
 
     rows = []

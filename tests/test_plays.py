@@ -472,3 +472,44 @@ class TestImportHistory:
         empty.mkdir()
         with pytest.raises(FileNotFoundError):
             plays.import_history(empty)
+
+
+@pytest.mark.unit
+class TestPlays429Backoff:
+    """sync_plays wraps current_user_recently_played() with 429 Retry-After backoff."""
+
+    def test_429_then_success(self, db, monkeypatch):
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.current_user_recently_played.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {"items": []},
+        ]
+
+        result = plays.sync_plays(client)
+
+        assert result == 0
+        assert client.current_user_recently_played.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_429_exhausted_reraises(self, db, monkeypatch):
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: None)
+        client = MagicMock()
+        client.current_user_recently_played.side_effect = SpotifyException(
+            429, -1, "rate limited", headers={"Retry-After": "1"}
+        )
+
+        with pytest.raises(SpotifyException) as exc_info:
+            plays.sync_plays(client)
+
+        assert exc_info.value.http_status == 429
+        assert client.current_user_recently_played.call_count == ratelimit.RATE_LIMIT_MAX_ATTEMPTS

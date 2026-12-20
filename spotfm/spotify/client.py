@@ -10,6 +10,7 @@ from spotfm import sqlite
 from spotfm.spotify.constants import REDIRECT_URI, SCOPE, TOKEN_CACHE_FILE
 from spotfm.spotify.misc import resolve_playlist_patterns_to_ids
 from spotfm.spotify.playlist import Playlist
+from spotfm.spotify.ratelimit import call_with_429_backoff
 
 # TODO:
 # - use query params instead of f-strings
@@ -55,18 +56,18 @@ class Client:
         if excluded_playlists is None:
             excluded_playlists = []
         playlists_ids = []
-        user = self.client.current_user()["id"]
+        user = call_with_429_backoff(self.client.current_user)["id"]
 
         def filter_playlists(playlists):
             for playlist in playlists["items"]:
                 if playlist["owner"]["id"] == user and playlist["id"] not in excluded_playlists:
                     yield playlist["id"]
 
-        playlists = self.client.current_user_playlists()
+        playlists = call_with_429_backoff(self.client.current_user_playlists)
         for playlist in filter_playlists(playlists):
             playlists_ids.append(playlist)
         while playlists["next"]:
-            playlists = self.client.next(playlists)
+            playlists = call_with_429_backoff(self.client.next, playlists)
             for playlist in filter_playlists(playlists):
                 playlists_ids.append(playlist)
 

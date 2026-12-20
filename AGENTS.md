@@ -57,6 +57,7 @@ A Python library and CLI tool for Spotify API interaction. Focuses on playlist m
 - `spotfm/spotify/dupes.py` - Duplicate detection (ID and fuzzy match)
 - `spotfm/spotify/misc.py` - High-level commands (discover, add, remove, count, liked-songs sync, track queries)
 - `spotfm/spotify/plays.py` - Listening history: recently-played poll, play counts, history import
+- `spotfm/spotify/ratelimit.py` - Shared HTTP 429 Retry-After backoff helper (`call_with_429_backoff`)
 - `spotfm/sqlite.py` - SQLite singleton connection management, schema migration, parameterized write helpers
 - `spotfm/utils.py` - Config, caching, string sanitization
 - `spotfm/web/` - FastAPI web UI (routes/, jobs/, templates/); jobs run in-process, single worker
@@ -73,7 +74,7 @@ A Python library and CLI tool for Spotify API interaction. Focuses on playlist m
    - 0.05s between album/artist API calls in post-fetch hydration (Album/Artist multi-fetch helpers with rate_limit=True)
    - Single-entity fetches via `Album.get_album()` / `Artist.get_artist()` are not rate-limited
    - ThreadPoolExecutor (5 workers) parallelizes track API calls with submission-based rate limiting
-   - Client configured with `retries=0` (no auto-retry); sleep is the primary rate limiting strategy
+   - Client configured with `retries=0` (no auto-retry); sleep is the primary rate limiting strategy, with reactive 429 Retry-After backoff via `ratelimit.call_with_429_backoff` (see SPEC.md "Rate Limiting" subsection 5)
    - Liked Songs sync (`misc.update_liked_tracks`): 0.1s between `/me/tracks` pages, between 40-URI contains chunks, and between relinked hydrations
    - See SPEC.md "Critical Design Decisions" → "Rate Limiting" (subsection 5) for the detailed strategy
 2. **Spotify API Migration** (Feb 2026): Batch endpoints removed; all Track/Album/Artist fetching uses individual API calls

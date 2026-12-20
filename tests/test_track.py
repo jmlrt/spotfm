@@ -1150,3 +1150,62 @@ class TestParameterizedQueries:
         assert row[0] == 1
         assert row[1] == "2024-02-02"
         assert row[2] is not None  # created_at preserved from the original insert
+
+
+@pytest.mark.unit
+class TestTrack429Backoff:
+    """update_from_api wraps client.track() with 429 Retry-After backoff.
+
+    Note: per-track 429s inside the get_tracks ThreadPoolExecutor are
+    intentionally NOT wrapped — the per-track handler swallows the error
+    (silent skip, retried next sync). See the fetch_track docstring.
+    """
+
+    def test_update_from_api_429_then_success(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.track.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {
+                "name": "Track",
+                "album": {"id": "a1"},
+                "artists": [],
+            },
+        ]
+        # Album.get_album and Artist.get_artist will be called; mock them
+        monkeypatch.setattr(
+            "spotfm.spotify.track.Album.get_album", lambda *a, **k: MagicMock(name="A", release_date="2024-01-01")
+        )
+        monkeypatch.setattr("spotfm.spotify.track.Artist.get_artist", lambda *a, **k: MagicMock(name="Ar"))
+
+        track = Track("t1")
+        track.update_from_api(client)
+
+        assert track.name == "Track"
+        assert client.track.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_update_from_api_429_exhausted_reraises(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: None)
+        client = MagicMock()
+        client.track.side_effect = SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"})
+
+        track = Track("t1")
+        with pytest.raises(SpotifyException) as exc_info:
+            track.update_from_api(client)
+
+        assert exc_info.value.http_status == 429
+        assert client.track.call_count == ratelimit.RATE_LIMIT_MAX_ATTEMPTS

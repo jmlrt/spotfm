@@ -635,9 +635,9 @@ from spotfm.utils import sanitize_string
 playlist_name = sanitize_string(user_input)  # Removes single quotes
 ```
 
-### 5. Rate Limiting via Sleep Calls & Parallel Execution
+### 5. Rate Limiting via Sleep Calls, Parallel Execution & 429 Backoff
 
-**Decision**: Strategic sleep() calls to prevent Spotify 429 errors; parallel execution for improved performance
+**Decision**: Strategic sleep() calls to prevent Spotify 429 errors; parallel execution for improved performance; reactive Retry-After backoff for when 429s do occur
 
 **Rate Limiting Strategy**:
 - **Spotify general rate**: ~10 requests/second (0.1s sleep between operations)
@@ -676,9 +676,29 @@ playlist_name = sanitize_string(user_input)  # Removes single quotes
   injects a `requests.Session` with `Retry(total=0, status=0, raise_on_status=False,
   status_forcelist=())` so 429/5xx responses surface as real `SpotifyException`s with
   headers (Retry-After) intact — spotipy's own adapter would turn them into synthetic
-  header-less errors. This invariant is pinned by `tests/test_client.py`; explicit 429
-  backoff lives in `spotfm/spotify/misc.py` (`_call_with_429_backoff`). See issue #82 for
-  extending backoff beyond liked-sync.
+  header-less errors. This invariant is pinned by `tests/test_client.py`.
+
+**Reactive 429 Retry-After backoff** (issue #82):
+- Shared helper `call_with_429_backoff(fn, *args, **kwargs)` in `spotfm/spotify/ratelimit.py`
+  (a neutral module with no spotfm.spotify imports, avoiding cycles). On
+  `SpotifyException(http_status=429)` it sleeps `Retry-After` (0 if missing/malformed)
+  plus `RATE_LIMIT_BACKOFF_MARGIN` (0.5s), retrying up to `RATE_LIMIT_MAX_ATTEMPTS` (5)
+  attempts; re-raises the last 429 when exhausted; non-429 errors propagate immediately.
+- Wrapped call sites: client `current_user()`/`current_user_playlists()`/`next()`;
+  playlist `playlist()`/`playlist_items()`/`next()`; track `update_from_api()`;
+  album `update_from_api()`; artist `update_from_api()`; plays `sync_plays()`;
+  misc discover-path `playlist_items()`/`next()`/`track()` and all liked-sync calls.
+- Intentionally unprotected: per-track 429s inside the `Track.get_tracks()`
+  ThreadPoolExecutor — the per-track handler swallows the error (silent skip, retried
+  next sync). Wrapping each worker would multiply request pressure against the shared
+  rate budget when many concurrent workers all hit 429 simultaneously.
+- Also intentionally unprotected: playlist write endpoints (`add_tracks` /
+  `remove_tracks` calling `client.playlist_add_items()` /
+  `client.playlist_remove_all_occurrences_of_items()`). A 429 on a write raises
+  `SpotifyException` which propagates uncaught (the `except TypeError` handlers
+  don't catch it), aborting the entire operation. Writes are user-initiated
+  and infrequent, unlike the high-volume read paths above; the caller can
+  retry the whole operation.
 
 **Do not remove** rate-limiting sleep without understanding impact.
 
