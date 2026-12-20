@@ -30,6 +30,22 @@ def _insert_play(track_id, played_at, name="Song", artists="Artist", played_at_m
     )
 
 
+def _insert_playlist(playlist_id, name):
+    sqlite.execute_many(
+        sqlite.DATABASE,
+        "INSERT OR IGNORE INTO playlists (id, name, owner, updated_at) VALUES (?, ?, ?, ?)",
+        [(playlist_id, name, "owner", "2026-01-01T00:00:00Z")],
+    )
+
+
+def _link_track_to_playlist(playlist_id, track_id):
+    sqlite.execute_many(
+        sqlite.DATABASE,
+        "INSERT OR IGNORE INTO playlists_tracks (playlist_id, track_id, added_at) VALUES (?, ?, ?)",
+        [(playlist_id, track_id, "2026-01-01T00:00:00Z")],
+    )
+
+
 def _recently_played_item(track_id, played_at, name="Song", artists=None, track_type="track", linked_from=None):
     track = {
         "id": track_id,
@@ -213,11 +229,50 @@ class TestRecentPlays:
     def test_empty_table_returns_empty_list(self, db):
         assert plays.recent_plays() == []
 
+    def test_playlist_id_filters_to_member_tracks(self, db):
+        recent = "2026-03-14T10:00:00.000Z"
+        for tid, name in (("t1", "InP1"), ("t2", "InP2")):
+            _insert_play(tid, recent, name=name, played_at_ms=_days_ago_ms(1))
+            _insert_play(tid, recent, name=name, played_at_ms=_days_ago_ms(2))
+        _insert_playlist("p1", "Playlist One")
+        _insert_playlist("p2", "Playlist Two")
+        _link_track_to_playlist("p1", "t1")
+        _link_track_to_playlist("p2", "t2")
+
+        results = plays.recent_plays(playlist_id="p1")
+        assert [r["title"] for r in results] == ["InP1"]
+        assert results[0]["id"] == "t1"
+        assert [r["title"] for r in plays.recent_plays(playlist_id="p2")] == ["InP2"]
+        assert [r["title"] for r in plays.recent_plays(playlist_id=None)] == ["InP1", "InP2"]
+        assert plays.recent_plays(playlist_id="unknown") == []
+
     @pytest.mark.parametrize("period", [0, -5, plays.MAX_PERIOD_DAYS + 1, 1_000_000_000, 2.5, "90"])
     def test_invalid_period_rejected(self, db, period):
         """period=0 or huge values must raise ValueError, not overflow timedelta (HTTP 500 in web)."""
         with pytest.raises(ValueError, match="period must be a whole number of days"):
             plays.recent_plays(period=period)
+
+
+@pytest.mark.unit
+class TestTrackPlaylistNames:
+    def test_maps_tracks_to_sorted_playlist_names(self, db):
+        _insert_playlist("p1", "b-list")
+        _insert_playlist("p2", "A-list")
+        _insert_playlist("p3", "C-list")
+        _link_track_to_playlist("p1", "t1")
+        _link_track_to_playlist("p2", "t1")
+        _link_track_to_playlist("p3", "t2")
+
+        # Case-insensitive name ordering; t3 is in no playlist -> absent from the map
+        assert plays.track_playlist_names(["t1", "t2", "t3"]) == {"t1": ["A-list", "b-list"], "t2": ["C-list"]}
+
+    def test_empty_input_returns_empty_dict(self, db):
+        assert plays.track_playlist_names([]) == {}
+
+    def test_duplicate_and_unknown_ids(self, db):
+        _insert_playlist("p1", "Only")
+        _link_track_to_playlist("p1", "t1")
+        assert plays.track_playlist_names(["t1", "t1", "ghost"]) == {"t1": ["Only"]}
 
 
 @pytest.mark.unit
