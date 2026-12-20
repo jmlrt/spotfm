@@ -1039,6 +1039,18 @@ class TestParameterizedQueries:
 class TestPlaylist429Backoff:
     """update_from_api wraps client.playlist/playlist_items/next with 429 backoff."""
 
+    @pytest.fixture(autouse=True)
+    def _isolate_db(self, temp_database, monkeypatch):
+        """Redirect DB access to a temp database.
+
+        update_from_api() calls _check_snapshot_id_column() which opens and
+        migrates sqlite.DATABASE. Without isolation, these tests could modify
+        a developer's real database.
+        """
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        sqlite.migrate_database_schema(temp_database)
+
     def test_playlist_metadata_429_then_success(self, monkeypatch):
         from unittest.mock import MagicMock
 
