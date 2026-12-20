@@ -5,6 +5,7 @@ from datetime import date
 
 from spotfm import sqlite, utils
 from spotfm.spotify.constants import MARKET
+from spotfm.spotify.ratelimit import call_with_429_backoff
 from spotfm.spotify.track import Track
 from spotfm.utils import cache_object, retrieve_object_from_cache
 
@@ -144,7 +145,7 @@ class Playlist:
 
     def update_from_api(self, client):
         self.snapshot_unchanged = False  # Reset before checking; instance may be reused across refreshes
-        playlist = client.playlist(self.id, fields="name,owner.id,snapshot_id", market=MARKET)
+        playlist = call_with_429_backoff(client.playlist, self.id, fields="name,owner.id,snapshot_id", market=MARKET)
         self.name = utils.sanitize_string(playlist["name"])
         logging.info("Fetching playlist %s - %s from api", self.id, self.name)
         self.owner = utils.sanitize_string(playlist["owner"]["id"])
@@ -183,12 +184,16 @@ class Playlist:
             return
 
         self.snapshot_id = new_snapshot
-        results = client.playlist_items(
-            self.id, fields="items(added_at,track(id,linked_from)),next", market=MARKET, additional_types=["track"]
+        results = call_with_429_backoff(
+            client.playlist_items,
+            self.id,
+            fields="items(added_at,track(id,linked_from)),next",
+            market=MARKET,
+            additional_types=["track"],
         )
         tracks = results["items"]
         while results["next"]:
-            results = client.next(results)
+            results = call_with_429_backoff(client.next, results)
             tracks.extend(results["items"])
         # Use linked_from.id if available (for relinked tracks), otherwise use track.id
         # Spotify relinks tracks based on market availability, but we want the original track ID

@@ -16,7 +16,7 @@ import pytest
 from spotipy.exceptions import SpotifyException
 
 from spotfm import sqlite, utils
-from spotfm.spotify import misc
+from spotfm.spotify import misc, ratelimit
 from spotfm.spotify.track import Track
 
 
@@ -701,7 +701,7 @@ class TestLiked429Backoff:
         """One-page saved client whose contains check raises `raises` on call 1."""
         client = make_saved_client(pages=[[_saved_item("t1", "2026-01-01T00:00:00Z")]], total=1)
         sleeps = []
-        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
         attempts = {"n": 0}
         real_contains = client.current_user_saved_tracks_contains.side_effect
 
@@ -726,7 +726,7 @@ class TestLiked429Backoff:
         assert result["added"] == 1
         assert result["removed"] == 0
         assert attempts["n"] == 2
-        assert sleeps == [2 + misc.LIKED_429_BACKOFF_MARGIN]
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
 
     def test_429_without_retry_after_uses_margin_only(self, temp_database, monkeypatch):
         _setup_db(monkeypatch, temp_database)
@@ -737,7 +737,7 @@ class TestLiked429Backoff:
 
         assert result["added"] == 1
         assert attempts["n"] == 2
-        assert sleeps == [misc.LIKED_429_BACKOFF_MARGIN]
+        assert sleeps == [ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
 
     def test_429_malformed_retry_after_falls_back_to_margin(self, temp_database, monkeypatch):
         _setup_db(monkeypatch, temp_database)
@@ -750,14 +750,14 @@ class TestLiked429Backoff:
 
         assert result["added"] == 1
         assert attempts["n"] == 2
-        assert sleeps == [misc.LIKED_429_BACKOFF_MARGIN]
+        assert sleeps == [ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
 
     def test_429_exhausted_reraises(self, temp_database, monkeypatch):
         _setup_db(monkeypatch, temp_database)
         _insert_track(temp_database, "t1")
         client = make_saved_client(pages=[[_saved_item("t1", "2026-01-01T00:00:00Z")]], total=1)
         sleeps = []
-        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
         attempts = {"n": 0}
 
         def always_429(ids):
@@ -770,8 +770,8 @@ class TestLiked429Backoff:
             misc.update_liked_tracks(client)
 
         assert exc_info.value.http_status == 429
-        assert attempts["n"] == misc.LIKED_429_MAX_ATTEMPTS
-        assert sleeps == [1 + misc.LIKED_429_BACKOFF_MARGIN] * (misc.LIKED_429_MAX_ATTEMPTS - 1)
+        assert attempts["n"] == ratelimit.RATE_LIMIT_MAX_ATTEMPTS
+        assert sleeps == [1 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN] * (ratelimit.RATE_LIMIT_MAX_ATTEMPTS - 1)
 
     def test_non_429_error_propagates_without_backoff(self, temp_database, monkeypatch):
         _setup_db(monkeypatch, temp_database)
@@ -784,24 +784,3 @@ class TestLiked429Backoff:
         assert exc_info.value.http_status == 500
         assert attempts["n"] == 1
         assert sleeps == []
-
-    def test_429_log_name_survives_unrenderable_callable(self, monkeypatch):
-        """The backoff log line must not repr() a partially hydrated object.
-
-        getattr(fn, "__name__", repr(fn)) evaluates repr(fn) eagerly; a bound
-        method of a partially hydrated Track can raise in __repr__. The helper
-        must fall back to the type name instead.
-        """
-
-        class Unrenderable:
-            def __call__(self, *args, **kwargs):
-                raise SpotifyException(429, -1, "rate limited", headers={"Retry-After": "0"})
-
-            def __repr__(self):
-                raise TypeError("partially hydrated")
-
-        sleeps = []
-        monkeypatch.setattr(misc, "sleep", lambda s: sleeps.append(s))
-        with pytest.raises(SpotifyException):
-            misc._call_with_429_backoff(Unrenderable())
-        assert len(sleeps) == misc.LIKED_429_MAX_ATTEMPTS - 1

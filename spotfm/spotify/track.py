@@ -44,6 +44,7 @@ from spotfm import sqlite, utils
 from spotfm.spotify.album import Album
 from spotfm.spotify.artist import Artist
 from spotfm.spotify.constants import MARKET
+from spotfm.spotify.ratelimit import call_with_429_backoff
 from spotfm.utils import cache_object, retrieve_object_from_cache
 
 # Per-database cache for lifecycle columns existence check to handle database switching at runtime.
@@ -194,7 +195,14 @@ class Track:
         SUBMIT_DELAY = 0.1  # 0.1s between submissions → ~10 req/s max request-start rate (same as sequential baseline)
 
         def fetch_track(normalized_id):
-            """Fetch single track's raw data from API (normalized_id already parsed)."""
+            """Fetch single track's raw data from API (normalized_id already parsed).
+
+            NOTE: Per-track 429s inside this thread pool are intentionally NOT
+            wrapped with call_with_429_backoff. The per-track handler below swallows
+            the error (silent skip, retried next sync). Wrapping each worker call
+            would multiply request pressure against the shared rate budget when
+            many concurrent workers all hit 429 simultaneously. See issue #82.
+            """
             try:
                 return client.track(normalized_id, market=MARKET)
             except (KeyError, ValueError) as e:
@@ -394,7 +402,7 @@ class Track:
 
     def update_from_api(self, client):
         logging.info("Fetching track %s from api", self.id)
-        track = client.track(self.id, market=MARKET)
+        track = call_with_429_backoff(client.track, self.id, market=MARKET)
         self.name = utils.sanitize_string(track["name"])
         self.album_id = track["album"]["id"]
         album = Album.get_album(self.album_id, client)

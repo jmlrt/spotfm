@@ -3,6 +3,7 @@ from datetime import date
 from time import sleep
 
 from spotfm import sqlite, utils
+from spotfm.spotify.ratelimit import call_with_429_backoff
 from spotfm.utils import cache_object, retrieve_object_from_cache
 
 
@@ -103,7 +104,7 @@ class Artist:
 
     def update_from_api(self, client):
         logging.info("Fetching artist %s from api", self.id)
-        artist = client.artist(self.id)
+        artist = call_with_429_backoff(client.artist, self.id)
         self.name = utils.sanitize_string(artist["name"])
         self.genres = [utils.sanitize_string(genre) for genre in artist["genres"]]
         self.updated = str(date.today())

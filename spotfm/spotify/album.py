@@ -5,6 +5,7 @@ from time import sleep
 from spotfm import sqlite, utils
 from spotfm.spotify.artist import Artist
 from spotfm.spotify.constants import MARKET
+from spotfm.spotify.ratelimit import call_with_429_backoff
 from spotfm.utils import cache_object, retrieve_object_from_cache
 
 
@@ -113,7 +114,7 @@ class Album:
 
     def update_from_api(self, client, hydrate_artists=True):
         logging.info("Fetching album %s from api", self.id)
-        album = client.album(self.id, market=MARKET)
+        album = call_with_429_backoff(client.album, self.id, market=MARKET)
         self.name = utils.sanitize_string(album["name"])
         self.release_date = album["release_date"]
         self.artists_id = [artist["id"] for artist in album["artists"]]

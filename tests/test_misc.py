@@ -1075,3 +1075,148 @@ class TestLogTrackCounts:
 
         with pytest.raises(ValueError, match=r"new_tracks_pattern must be a string"):
             misc.log_track_counts(config)
+
+
+@pytest.mark.unit
+class TestMiscDiscoverPath429Backoff:
+    """find_relinked_tracks wraps its API calls with 429 Retry-After backoff."""
+
+    def test_playlist_items_429_then_success(self, temp_database, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm import sqlite as sqlite_module
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(sqlite_module, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        sqlite_module.migrate_database_schema(temp_database)
+
+        # Insert a playlist row so find_relinked_tracks has something to iterate
+        conn = sqlite3.connect(str(temp_database))
+        conn.execute("INSERT INTO playlists (id, name, owner, updated_at) VALUES ('pl1', 'PL1', 'user1', '2026-01-01')")
+        conn.commit()
+        conn.close()
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.playlist_items.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {"items": [], "next": None},
+        ]
+
+        result = misc.find_relinked_tracks(client)
+
+        assert result == []
+        assert client.playlist_items.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_track_fetch_429_then_success(self, temp_database, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm import sqlite as sqlite_module
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(sqlite_module, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        sqlite_module.migrate_database_schema(temp_database)
+
+        conn = sqlite3.connect(str(temp_database))
+        conn.execute("INSERT INTO playlists (id, name, owner, updated_at) VALUES ('pl1', 'PL1', 'user1', '2026-01-01')")
+        conn.commit()
+        conn.close()
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        # Also mock the proactive sleep(0.1) in misc
+        monkeypatch.setattr(misc, "sleep", lambda s: None)
+        client = MagicMock()
+        client.playlist_items.return_value = {
+            "items": [
+                {
+                    "added_at": "2026-01-01T00:00:00Z",
+                    "track": {
+                        "id": "replacement_id",
+                        "name": "New Name",
+                        "artists": [{"name": "Artist"}],
+                        "linked_from": {"id": "original_id"},
+                    },
+                }
+            ],
+            "next": None,
+        }
+        client.track.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"}),
+            {"name": "Old Name", "artists": [{"name": "Artist"}]},
+        ]
+
+        result = misc.find_relinked_tracks(client)
+
+        # The relinked track has different metadata, so it's reported
+        assert len(result) == 1
+        assert result[0]["original_id"] == "original_id"
+        assert client.track.call_count == 2
+        assert sleeps == [1 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_next_page_429_then_success(self, temp_database, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm import sqlite as sqlite_module
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(sqlite_module, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        sqlite_module.migrate_database_schema(temp_database)
+
+        conn = sqlite3.connect(str(temp_database))
+        conn.execute("INSERT INTO playlists (id, name, owner, updated_at) VALUES ('pl1', 'PL1', 'user1', '2026-01-01')")
+        conn.commit()
+        conn.close()
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.playlist_items.return_value = {"items": [], "next": "page2"}
+        client.next.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {"items": [], "next": None},
+        ]
+
+        result = misc.find_relinked_tracks(client)
+
+        assert result == []
+        assert client.next.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_playlist_items_429_exhausted_reraises(self, temp_database, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm import sqlite as sqlite_module
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(sqlite_module, "DATABASE", temp_database)
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        sqlite_module.migrate_database_schema(temp_database)
+
+        conn = sqlite3.connect(str(temp_database))
+        conn.execute("INSERT INTO playlists (id, name, owner, updated_at) VALUES ('pl1', 'PL1', 'user1', '2026-01-01')")
+        conn.commit()
+        conn.close()
+
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: None)
+        client = MagicMock()
+        client.playlist_items.side_effect = SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"})
+
+        with pytest.raises(SpotifyException) as exc_info:
+            misc.find_relinked_tracks(client)
+
+        assert exc_info.value.http_status == 429
+        assert client.playlist_items.call_count == ratelimit.RATE_LIMIT_MAX_ATTEMPTS

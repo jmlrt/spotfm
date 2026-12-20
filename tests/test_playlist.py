@@ -1033,3 +1033,106 @@ class TestParameterizedQueries:
         conn.close()
 
         assert row == ("playlist1", "track1", "None")
+
+
+@pytest.mark.unit
+class TestPlaylist429Backoff:
+    """update_from_api wraps client.playlist/playlist_items/next with 429 backoff."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate_db(self, temp_database, monkeypatch):
+        """Redirect DB access to a temp database.
+
+        update_from_api() calls _check_snapshot_id_column() which opens and
+        migrates sqlite.DATABASE. Without isolation, these tests could modify
+        a developer's real database.
+        """
+        monkeypatch.setattr(utils, "DATABASE", temp_database)
+        monkeypatch.setattr(sqlite, "DATABASE", temp_database)
+        sqlite.migrate_database_schema(temp_database)
+
+    def test_playlist_metadata_429_then_success(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.playlist.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {"name": "PL", "owner": {"id": "user1"}, "snapshot_id": "snap1"},
+        ]
+        client.playlist_items.return_value = {"items": [], "next": None}
+
+        playlist = Playlist("pl1")
+        playlist.update_from_api(client)
+
+        assert playlist.name == "PL"
+        assert client.playlist.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_playlist_items_429_then_success(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.playlist.return_value = {"name": "PL", "owner": {"id": "user1"}, "snapshot_id": "snap1"}
+        client.playlist_items.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "3"}),
+            {"items": [], "next": None},
+        ]
+
+        playlist = Playlist("pl1")
+        playlist.update_from_api(client)
+
+        assert client.playlist_items.call_count == 2
+        assert sleeps == [3 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_next_page_429_then_success(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.playlist.return_value = {"name": "PL", "owner": {"id": "user1"}, "snapshot_id": "snap1"}
+        client.playlist_items.return_value = {"items": [], "next": "page2"}
+        client.next.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"}),
+            {"items": [], "next": None},
+        ]
+
+        playlist = Playlist("pl1")
+        playlist.update_from_api(client)
+
+        assert client.next.call_count == 2
+        assert sleeps == [1 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_429_exhausted_reraises(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: None)
+        client = MagicMock()
+        client.playlist.side_effect = SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"})
+
+        playlist = Playlist("pl1")
+        with pytest.raises(SpotifyException) as exc_info:
+            playlist.update_from_api(client)
+
+        assert exc_info.value.http_status == 429
+        assert client.playlist.call_count == ratelimit.RATE_LIMIT_MAX_ATTEMPTS

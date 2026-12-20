@@ -584,3 +584,48 @@ class TestParameterizedQueries:
         assert loaded.update_from_db() is True
         assert loaded.name == "It's an Album"
         assert loaded.release_date == "2024-01-01"
+
+
+@pytest.mark.unit
+class TestAlbum429Backoff:
+    """update_from_api wraps client.album() with 429 Retry-After backoff."""
+
+    def test_429_then_success(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        sleeps = []
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: sleeps.append(s))
+        client = MagicMock()
+        client.album.side_effect = [
+            SpotifyException(429, -1, "rate limited", headers={"Retry-After": "2"}),
+            {"name": "Album", "release_date": "2024-01-01", "artists": []},
+        ]
+
+        album = Album("a1")
+        album.update_from_api(client, hydrate_artists=False)
+
+        assert album.name == "Album"
+        assert client.album.call_count == 2
+        assert sleeps == [2 + ratelimit.RATE_LIMIT_BACKOFF_MARGIN]
+
+    def test_429_exhausted_reraises(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from spotipy.exceptions import SpotifyException
+
+        from spotfm.spotify import ratelimit
+
+        monkeypatch.setattr(ratelimit, "sleep", lambda s: None)
+        client = MagicMock()
+        client.album.side_effect = SpotifyException(429, -1, "rate limited", headers={"Retry-After": "1"})
+
+        album = Album("a1")
+        with pytest.raises(SpotifyException) as exc_info:
+            album.update_from_api(client, hydrate_artists=False)
+
+        assert exc_info.value.http_status == 429
+        assert client.album.call_count == ratelimit.RATE_LIMIT_MAX_ATTEMPTS
